@@ -15,7 +15,9 @@ dependencies = [
     "yfinance>=0.2.40",
     "pandas>=2.2",
     "numpy==2.5.4",  # must equal the [build-system] pin; see there
-    "scikit-learn>=1.4",
+    # >=1.10: LogisticRegression takes `alpha` (= 1/C); `C` is deprecated
+    # there, and pytest's filterwarnings turns that FutureWarning into an error.
+    "scikit-learn>=1.10",
     "scipy>=1.11",
 ]
 

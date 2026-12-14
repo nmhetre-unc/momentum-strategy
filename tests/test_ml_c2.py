@@ -141,10 +141,10 @@ def test_probabilities_cover_every_class_and_sum_to_one(model):
 def test_single_class_training_set_predicts_that_class():
     X, y, _ = _toy()
     ones = pd.Series(1.0, index=y.index)
-    proba = fit_predict_proba("logistic", {"C": 1.0}, X, ones, X.iloc[:5], (0.0, 1.0))
+    proba = fit_predict_proba("logistic", {"alpha": 1.0}, X, ones, X.iloc[:5], (0.0, 1.0))
     assert (proba.argmax(axis=1) == 1).all()
     with pytest.raises(ValueError):
-        fit_predict_proba("logistic", {"C": 1.0}, X, ones + 5, X, (0.0, 1.0))
+        fit_predict_proba("logistic", {"alpha": 1.0}, X, ones + 5, X, (0.0, 1.0))
 
 
 @pytest.mark.parametrize("model", ["logistic", "lightgbm"])
@@ -294,7 +294,7 @@ def test_paired_sharpe_bootstrap():
 def test_tuning_accepts_an_explicit_grid():
     X, y, t1 = _toy()
     t0 = pd.Series(X.index, index=X.index)
-    grid = [{"C": 0.5}, {"C": 5.0}]
+    grid = [{"alpha": 2.0}, {"alpha": 0.2}]   # C = 0.5, 5
     result = tune("logistic", X, y, t0, t1, (0.0, 1.0), n_splits=4, embargo=2, grid=grid)
     assert [t["params"] for t in result.trials] == grid
     assert result.params in grid
