@@ -64,10 +64,17 @@ api = [
     # filterwarnings) when it has to fall back to httpx.
     "httpx2>=2.16",
 ]
+# The research agent (src/qbt_agent): a local Ollama model calling the
+# service's endpoints. It validates tool arguments with the service's own
+# Pydantic models (which import SQLAlchemy and FastAPI) and talks HTTP
+# through httpx2, so it needs exactly the [api] extra and nothing else.
+agent = [
+    "qbt[api]",
+]
 
 [tool.scikit-build]
 minimum-version = "build-system.requires"
-wheel.packages = ["src/qbt", "src/qbt_service"]
+wheel.packages = ["src/qbt", "src/qbt_service", "src/qbt_agent"]
 cmake.build-type = "Release"
 
 [tool.pytest.ini_options]

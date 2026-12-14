@@ -1,0 +1,61 @@
+"""
+Agent configuration, read from environment variables only, like the
+service's (qbt_service.settings).
+
+    QBT_AGENT_MODEL               Ollama model name (default qwen3:4b)
+    QBT_AGENT_OLLAMA_URL          Ollama server (default http://localhost:11434)
+    QBT_AGENT_API_URL             the backtest service (default http://localhost:8000)
+    QBT_AGENT_OLLAMA_TIMEOUT      seconds to wait for one model reply (default 600: a
+                                  4B model on CPU can take minutes on a long context)
+    QBT_AGENT_BACKTEST_TIMEOUT    seconds run_backtest polls a job before handing back its
+                                  job_id for get_backtest (default 300)
+    QBT_AGENT_POLL_SECONDS        run_backtest's poll interval (default 1)
+    QBT_AGENT_NUM_CTX             the model's context window in tokens (default 8192,
+                                  which fits a 4B model in ~7.6 GB of RAM)
+    QBT_AGENT_TRACE_DIR           where traces are appended as JSONL (default
+                                  results/agent/traces, relative to the working directory)
+"""
+
+import os
+from collections.abc import Mapping
+from dataclasses import dataclass
+
+from qbt_service.settings import _parse_positive
+
+
+@dataclass(frozen=True)
+class AgentSettings:
+    model: str = "qwen3:4b"
+    ollama_url: str = "http://localhost:11434"
+    api_url: str = "http://localhost:8000"
+    ollama_timeout_seconds: float = 600.0
+    backtest_timeout_seconds: float = 300.0
+    poll_seconds: float = 1.0
+    num_ctx: int = 8192
+    trace_dir: str = "results/agent/traces"
+
+    @classmethod
+    def from_env(cls, env: Mapping[str, str] | None = None) -> "AgentSettings":
+        env = os.environ if env is None else env
+        kwargs: dict = {}
+        strings = {
+            "model": "QBT_AGENT_MODEL",
+            "ollama_url": "QBT_AGENT_OLLAMA_URL",
+            "api_url": "QBT_AGENT_API_URL",
+            "trace_dir": "QBT_AGENT_TRACE_DIR",
+        }
+        for attr, name in strings.items():
+            if env.get(name):
+                kwargs[attr] = env[name]
+        floats = {
+            "ollama_timeout_seconds": "QBT_AGENT_OLLAMA_TIMEOUT",
+            "backtest_timeout_seconds": "QBT_AGENT_BACKTEST_TIMEOUT",
+            "poll_seconds": "QBT_AGENT_POLL_SECONDS",
+        }
+        for attr, name in floats.items():
+            if name in env:
+                kwargs[attr] = _parse_positive(name, env[name], float)
+        if "QBT_AGENT_NUM_CTX" in env:
+            kwargs["num_ctx"] = int(_parse_positive("QBT_AGENT_NUM_CTX",
+                                                    env["QBT_AGENT_NUM_CTX"], int))
+        return cls(**kwargs)
