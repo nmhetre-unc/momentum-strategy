@@ -2,7 +2,7 @@
 Agent configuration, read from environment variables only, like the
 service's (qbt_service.settings).
 
-    QBT_AGENT_MODEL               Ollama model name (default qwen3:4b)
+    QBT_AGENT_MODEL               Ollama model name (default DEFAULT_MODEL below)
     QBT_AGENT_OLLAMA_URL          Ollama server (default http://localhost:11434)
     QBT_AGENT_API_URL             the backtest service (default http://localhost:8000)
     QBT_AGENT_OLLAMA_TIMEOUT      seconds to wait for one model reply (default 600: a
@@ -22,10 +22,16 @@ from dataclasses import dataclass
 
 from qbt_service.settings import _parse_positive
 
+# Qwen3 4B Instruct 2507, 4-bit: a non-thinking model. The plain qwen3:4b
+# tag is the thinking-only 2507 build, which ignores think=false, writes
+# its reasoning into the reply and used up num_predict before calling a
+# tool (the F2 live run).
+DEFAULT_MODEL = "qwen3:4b-instruct-2507-q4_K_M"
+
 
 @dataclass(frozen=True)
 class AgentSettings:
-    model: str = "qwen3:4b"
+    model: str = DEFAULT_MODEL
     ollama_url: str = "http://localhost:11434"
     api_url: str = "http://localhost:8000"
     ollama_timeout_seconds: float = 600.0

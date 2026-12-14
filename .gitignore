@@ -23,3 +23,5 @@ infra/*.tfstate.*
 infra/*.tfplan
 infra/*.tfvars
 infra/crash.log
+# Research agent run traces (python -m qbt_agent ask): local, one file per run.
+results/agent/traces/

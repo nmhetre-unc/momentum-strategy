@@ -24,16 +24,22 @@ def test_chat_sends_tools_and_returns_the_message():
     def handler(request):
         sent.append((request.url.path, json.loads(request.content)))
         return httpx2.Response(200, json={"model": "qwen3:4b", "message": message,
-                                          "done": True})
+                                          "done": True, "done_reason": "stop",
+                                          "prompt_eval_count": 1200, "eval_count": 25,
+                                          "eval_duration": 9_500_000_000})
 
     tools = Toolbox.schemas()
     reply = ollama(handler).chat([{"role": "user", "content": "hi"}], tools)
-    assert reply == message
+    assert reply.message == message
+    assert reply.done_reason == "stop"
+    assert reply.usage() == {"prompt_eval_count": 1200, "eval_count": 25,
+                             "eval_duration": 9_500_000_000}
     [(path, payload)] = sent
     assert path == "/api/chat"
     assert payload == {"model": "qwen3:4b", "messages": [{"role": "user", "content": "hi"}],
                        "tools": tools, "stream": False, "think": False,
-                       "options": {"temperature": 0, "num_ctx": 4096}}
+                       "options": {"temperature": 0, "num_predict": 512,
+                                   "repeat_penalty": 1.15, "num_ctx": 4096}}
 
 
 def test_chat_error_status():
@@ -65,7 +71,7 @@ def test_api_error_message():
 
 def test_settings_defaults():
     settings = AgentSettings.from_env({})
-    assert settings.model == "qwen3:4b"
+    assert settings.model == "qwen3:4b-instruct-2507-q4_K_M"
     assert settings.ollama_url == "http://localhost:11434"
     assert settings.api_url == "http://localhost:8000"
     assert settings.trace_dir == "results/agent/traces"
