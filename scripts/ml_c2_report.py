@@ -20,7 +20,8 @@ Writes:
 - results/ml/c2_calibration.png and results/ml/c2_equity.png.
 
 Every number is deterministic for a given cache file (fixed seeds,
-deterministic LightGBM, seeded bootstrap); the environment block and
+deterministic LightGBM, seeded bootstrap); the environment block (which
+records the numpy, pandas, scikit-learn and LightGBM versions) and
 timings change between runs.
 
 Trial count. The deflated Sharpe counts every configuration tried,
@@ -44,6 +45,7 @@ Run with: python scripts/ml_c2_report.py   (needs the `ml` extra)
 import json
 import sys
 import time
+from importlib.metadata import version
 from itertools import product
 from pathlib import Path
 from typing import Any
@@ -126,7 +128,7 @@ FIRST_PASS: dict[str, Any] = {
     "targets": ("direction", "regime"),
     "feature_sets": ("base",),
     "grids": {
-        "logistic": [{"C": c} for c in (0.01, 0.1, 1.0, 10.0)],
+        "logistic": [{"alpha": a} for a in (100.0, 10.0, 1.0, 0.1)],   # C = 0.01 .. 10
         "lightgbm": [{"num_leaves": leaves, "min_child_samples": child, "n_estimators": trees}
                      for leaves, child, trees in product((3, 7), (5, 15), (50, 200))],
     },
@@ -408,7 +410,11 @@ def _plot_equity(curves: dict, path: Path) -> None:
 
 
 def main() -> None:
-    environment = _environment()
+    # The C1 block plus the two libraries that fit the models: a scikit-learn
+    # upgrade alone moved logistic floats by up to 3.2e-11 (1.9.1 -> 1.10.0),
+    # which was invisible here while only numpy and pandas were recorded.
+    environment = _environment() | {"scikit-learn": version("scikit-learn"),
+                                    "lightgbm": version("lightgbm")}
     df = fetch_ohlcv(TICKER, START, END)
     c1 = json.loads(C1_FILE.read_text())
     n_configs = {m: len(grid_for(m)) for m in MODELS}

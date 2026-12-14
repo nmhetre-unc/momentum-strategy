@@ -102,7 +102,7 @@ def test_missing_class_and_single_class_models_round_trip():
 def test_artifact_checks():
     X, y = _toy(2)
     with pytest.raises(NotImplementedError):
-        to_artifact(fit("logistic", {"C": 1.0}, X, y, (0.0, 1.0)))
+        to_artifact(fit("logistic", {"alpha": 1.0}, X, y, (0.0, 1.0)))
     artifact = to_artifact(fit("lightgbm", LIGHTGBM_GRID[0], X, y, (0.0, 1.0)))
     document = json.loads(artifact)
     with pytest.raises(ValueError, match="format"):

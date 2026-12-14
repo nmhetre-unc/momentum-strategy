@@ -56,9 +56,16 @@ CATEGORICAL_FEATURES = {"regime_rules": [0.0, 1.0, 2.0, 3.0], "regime_hmm": [0.0
 
 # Both grids reach well into heavy regularization: with 60-180 training
 # months, a first pass whose inner tuning kept choosing the grid's most
-# regularized corner (C=0.01; 50 trees, min_child_samples=15) was extended
-# one step further in that direction, using inner-fold selections only.
-LOGISTIC_GRID: list[dict[str, Any]] = [{"C": c} for c in (0.001, 0.01, 0.1, 1.0, 10.0)]
+# regularized corner (alpha=100, i.e. C=0.01; 50 trees, min_child_samples=15)
+# was extended one step further in that direction, using inner-fold
+# selections only.
+#
+# The logistic penalty is scikit-learn's `alpha` (>= 1.10), which replaced
+# `C` with alpha = 1/C giving the same fit. These are exactly 1/C for the
+# grid C = 0.001, 0.01, 0.1, 1, 10 the C2 results were first produced
+# with (each 1/C is exact in float64), in the same order, strongest
+# penalty first.
+LOGISTIC_GRID: list[dict[str, Any]] = [{"alpha": a} for a in (1000.0, 100.0, 10.0, 1.0, 0.1)]
 LIGHTGBM_GRID: list[dict[str, Any]] = [
     {"num_leaves": leaves, "min_child_samples": child, "n_estimators": trees}
     for leaves, child, trees in product((3, 7), (5, 15, 30), (25, 50, 200))
@@ -102,7 +109,7 @@ def _estimator(model: str, params: dict[str, Any], columns: list[str], seed: int
              [columns.index(c) for c in categorical]),
         ])
         return Pipeline([("encode", encode),
-                         ("model", LogisticRegression(C=params["C"], max_iter=10_000))])
+                         ("model", LogisticRegression(alpha=params["alpha"], max_iter=10_000))])
     from lightgbm import LGBMClassifier
     return LGBMClassifier(**(LIGHTGBM_FIXED | {"random_state": seed}), **params)
 

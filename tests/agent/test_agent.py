@@ -1,0 +1,311 @@
+"""
+qbt_agent.agent and the CLI: the loop against a scripted fake Ollama and
+the fake service (conftest.py), so every path -- answer, step cap,
+repeated call, recovery from bad arguments, model failure -- runs
+without a model or a network.
+"""
+
+import json
+from functools import partial
+
+import httpx2
+import pytest
+
+import qbt_agent.__main__ as cli
+from qbt_agent.agent import MAX_STEPS, SYSTEM_PROMPT, Agent, unsupported_numbers
+from qbt_agent.api_client import ApiClient
+from qbt_agent.ollama import OllamaClient
+
+from .conftest import JOB_ID
+
+JOB_2 = "0b9e8f54-7c1d-4a2b-8e3f-5d6c7b8a9e01"
+STRATEGIES = {"strategies": [{
+    "name": name, "family": "f", "description": "d", "params_schema": {},
+    "defaults": {}, "version": 1, "schema_hash": "00"} for name in ("ml_direction",
+                                                                     "sma_crossover")]}
+
+
+def call(name, **arguments):
+    return {"role": "assistant", "content": "",
+            "tool_calls": [{"function": {"name": name, "arguments": arguments}}]}
+
+
+def answer(text):
+    return {"role": "assistant", "content": text}
+
+
+class FakeOllama:
+    """Replies with the scripted messages in turn and records every request."""
+
+    def __init__(self, *replies):
+        self.replies = list(replies)
+        self.payloads = []
+
+    def __call__(self, request):
+        self.payloads.append(json.loads(request.content))
+        reply = self.replies.pop(0)
+        if callable(reply):  # computed from what the model has been sent so far
+            reply = reply(self)
+        if isinstance(reply, httpx2.Response):
+            return reply
+        done_reason = reply.pop("done_reason", "stop")
+        n = len(self.payloads)
+        return httpx2.Response(200, json={"model": "qwen3:4b", "message": reply, "done": True,
+                                          "done_reason": done_reason,
+                                          "prompt_eval_count": 1000 + n, "eval_count": 20 + n,
+                                          "eval_duration": 1_000_000 * n})
+
+    def tool_messages(self, index=-1):
+        return [m for m in self.payloads[index]["messages"] if m["role"] == "tool"]
+
+
+def make_agent(ollama, toolbox, tmp_path, **kwargs):
+    llm = OllamaClient("http://ollama.test", "qwen3:4b", transport=httpx2.MockTransport(ollama))
+    return Agent(llm, toolbox, trace_dir=tmp_path / "traces", api_url="http://api.test",
+                 **kwargs)
+
+
+def trace_lines(run):
+    return [json.loads(line) for line in run.trace_path.read_text().splitlines()]
+
+
+BACKTEST = {"ticker": "SPY", "start": "2018-01-01", "end": "2020-04-21"}
+
+
+def test_multi_tool_run(tmp_path, toolbox, service, rule_run, ml_run):
+    service.routes["GET /strategies"] = STRATEGIES
+    service.routes["POST /backtests"] = [
+        {"id": JOB_ID, "status": "queued", "href": f"/backtests/{JOB_ID}"},
+        {"id": JOB_2, "status": "queued", "href": f"/backtests/{JOB_2}"}]
+    service.routes[f"GET /backtests/{JOB_ID}"] = rule_run.job()
+    service.routes[f"GET /backtests/{JOB_2}"] = ml_run.job(id=JOB_2)
+    service.routes[f"GET /backtests/{JOB_2}/series"] = ml_run.series()
+
+    # The answer quotes the tools' numbers at the precision they returned.
+    holder = {}
+
+    def final(fake):
+        rule, ml = (json.loads(m["content"]) for m in fake.tool_messages()[1:])
+        holder.update(rule=rule, ml=ml)
+        return answer(f"sma_crossover has the higher out-of-sample Sharpe: "
+                      f"{rule['sharpe_out_of_sample']} vs {ml['sharpe_out_of_sample']} for "
+                      f"ml_direction (from {ml['out_of_sample_from']}).")
+
+    ollama = FakeOllama(call("list_strategies"),
+                        call("run_backtest", strategy="sma_crossover", **BACKTEST),
+                        call("run_backtest", strategy="ml_direction", **BACKTEST),
+                        final)
+    agent = make_agent(ollama, toolbox, tmp_path)
+    run = agent.ask("Compare sma_crossover and ml_direction by out-of-sample Sharpe")
+
+    assert run.stop_reason == "answered", run.error
+    assert run.steps_used == 4
+    assert str(holder["rule"]["sharpe_out_of_sample"]) in run.answer
+    assert str(holder["ml"]["sharpe_out_of_sample"]) in run.answer
+    assert holder["ml"]["sharpe_out_of_sample"] != holder["ml"]["sharpe_full_window"]
+    assert run.unsupported_numbers == []
+    # The system prompt and the five tools go with every call.
+    for payload in ollama.payloads:
+        assert payload["messages"][0] == {"role": "system", "content": SYSTEM_PROMPT}
+        assert len(payload["tools"]) == 5
+    assert [m["tool_name"] for m in ollama.tool_messages()] == [
+        "list_strategies", "run_backtest", "run_backtest"]
+
+    lines = trace_lines(run)
+    assert [line["type"] for line in lines] == [
+        "start", "model", "tool", "model", "tool", "model", "tool", "model", "end"]
+    assert lines[0]["question"].startswith("Compare")
+    assert lines[0]["model"] == "qwen3:4b"
+    models = [line for line in lines if line["type"] == "model"]
+    assert [(m["prompt_eval_count"], m["eval_count"], m["eval_duration"]) for m in models] == [
+        (1000 + n, 20 + n, 1_000_000 * n) for n in range(1, 5)]
+    tools = [line for line in lines if line["type"] == "tool"]
+    assert [t["tool"] for t in tools] == ["list_strategies", "run_backtest", "run_backtest"]
+    assert tools[2]["args"]["strategy"] == "ml_direction"
+    assert "out of sample" in tools[2]["result_summary"]
+    assert all(t["error"] is None and isinstance(t["latency_ms"], int) for t in tools)
+    end = lines[-1]
+    assert end["answer"] == run.answer
+    assert end["stop_reason"] == "answered"
+    assert end["steps_used"] == 4
+    assert end["total_latency_ms"] >= 0
+    assert run.records == lines
+
+
+def test_step_cap(tmp_path, toolbox, service):
+    service.routes["GET /strategies"] = STRATEGIES
+    service.routes["GET /models"] = {"models": []}
+    # Alternating calls never repeat the one before, so only the cap stops it.
+    ollama = FakeOllama(*[call("list_strategies" if i % 2 else "list_models")
+                          for i in range(MAX_STEPS + 1)])
+    run = make_agent(ollama, toolbox, tmp_path).ask("loop forever")
+
+    assert run.stop_reason == "max_steps"
+    assert run.answer is None
+    assert run.steps_used == MAX_STEPS
+    assert len(ollama.payloads) == MAX_STEPS
+    assert trace_lines(run)[-1]["error"] == f"no answer after {MAX_STEPS} model calls"
+
+
+@pytest.mark.parametrize("second", [
+    {"version": 1, "other": 2},
+    '{"other": 2, "version": 1}',  # same arguments as a JSON string, keys reordered
+])
+def test_repeat_guard(tmp_path, toolbox, service, second):
+    service.routes["POST /predict"] = {}
+    first = call("predict", version=1, other=2)
+    repeat = {"role": "assistant", "content": "",
+              "tool_calls": [{"function": {"name": "predict", "arguments": second}}]}
+    ollama = FakeOllama(first, repeat, answer("unreached"))
+    run = make_agent(ollama, toolbox, tmp_path).ask("predict")
+
+    assert run.stop_reason == "repeated_call"
+    assert run.answer is None
+    assert run.steps_used == 2
+    assert len(service.requests) == 0  # the first call failed validation; the repeat never ran
+    last_tool = [line for line in trace_lines(run) if line["type"] == "tool"][-1]
+    assert last_tool["error"].startswith("repeated call: predict")
+    assert trace_lines(run)[-1]["stop_reason"] == "repeated_call"
+
+
+def test_same_tool_with_new_arguments_is_not_a_repeat(tmp_path, toolbox, service):
+    service.routes["GET /backtests/" + JOB_ID] = {"error": "unused"}
+    ollama = FakeOllama(call("get_backtest", job_id="x"), call("get_backtest", job_id="y"),
+                        answer("Both ids were invalid."))
+    run = make_agent(ollama, toolbox, tmp_path).ask("get")
+    assert run.stop_reason == "answered"
+
+
+def test_recovers_from_bad_arguments(tmp_path, toolbox, service, rule_run):
+    service.routes["POST /backtests"] = {"id": JOB_ID, "status": "queued",
+                                         "href": f"/backtests/{JOB_ID}"}
+    service.routes[f"GET /backtests/{JOB_ID}"] = rule_run.job()
+    bad = call("run_backtest", strategy="sma_crossover", params={"short_window": "20"},
+               **BACKTEST)
+    good = call("run_backtest", strategy="sma_crossover", params={"short_window": 20},
+                **BACKTEST)
+    ollama = FakeOllama(bad, good, answer("Done."))
+    run = make_agent(ollama, toolbox, tmp_path).ask("run it")
+
+    assert run.stop_reason == "answered"
+    # The error went back to the model as the tool result, and nothing was sent.
+    [error_message] = ollama.tool_messages(1)
+    assert "short_window: Input should be a valid integer" in \
+        json.loads(error_message["content"])["error"]
+    assert service.paths()[0] == "POST /backtests"
+    assert service.body(0)["params"]["short_window"] == 20
+    tools = [line for line in trace_lines(run) if line["type"] == "tool"]
+    assert tools[0]["error"].startswith("invalid arguments")
+    assert tools[1]["error"] is None
+
+
+def test_model_error_is_traced(tmp_path, toolbox):
+    ollama = FakeOllama(httpx2.Response(500, json={"error": "out of memory"}))
+    run = make_agent(ollama, toolbox, tmp_path).ask("anything")
+    assert run.stop_reason == "model_error"
+    assert "out of memory" in run.error
+    assert trace_lines(run)[-1]["stop_reason"] == "model_error"
+
+
+def test_think_block_is_stripped_and_empty_reply_stops(tmp_path, toolbox):
+    run = make_agent(FakeOllama(answer("<think>hmm</think>\nNo tool needed.")), toolbox,
+                     tmp_path).ask("q")
+    assert run.answer == "No tool needed."
+    run = make_agent(FakeOllama(answer("<think>only thinking</think>")), toolbox,
+                     tmp_path).ask("q")
+    assert run.stop_reason == "empty_answer"
+
+
+def test_reply_cut_off_at_num_predict_is_not_an_answer(tmp_path, toolbox):
+    # What qwen3:4b (the thinking-only 2507 build) did live: reasoning
+    # written into content until num_predict ran out, with no tool call.
+    cut = answer("Okay, let's tackle this. First I should run_backtest for 2015-0")
+    cut["done_reason"] = "length"
+    run = make_agent(FakeOllama(cut), toolbox, tmp_path).ask("q")
+    assert run.stop_reason == "truncated"
+    assert run.answer is None
+    lines = trace_lines(run)
+    assert lines[1]["done_reason"] == "length"
+    assert lines[-1]["stop_reason"] == "truncated"
+
+
+def test_tool_call_completed_before_the_limit_still_runs(tmp_path, toolbox, service):
+    service.routes["GET /models"] = {"models": []}
+    first = call("list_models")
+    first["done_reason"] = "length"
+    run = make_agent(FakeOllama(first, answer("None registered.")), toolbox, tmp_path).ask("q")
+    assert run.stop_reason == "answered"
+
+
+def test_each_run_gets_its_own_trace_file(tmp_path, toolbox):
+    agent = make_agent(FakeOllama(answer("a"), answer("b")), toolbox, tmp_path)
+    first, second = agent.ask("1"), agent.ask("2")
+    assert first.trace_path != second.trace_path
+    assert sorted(p.name for p in (tmp_path / "traces").iterdir()) == sorted(
+        [first.trace_path.name, second.trace_path.name])
+
+
+def test_max_steps_bounds(tmp_path, toolbox):
+    with pytest.raises(ValueError, match="max_steps"):
+        make_agent(FakeOllama(), toolbox, tmp_path, max_steps=MAX_STEPS + 1)
+
+
+# ---- unsupported_numbers ----
+
+SOURCE = json.dumps({"sharpe_out_of_sample": 0.8123, "cagr": 0.07456, "n_days": 2516,
+                     "out_of_sample_from": "2022-01-03", "ci": [-0.12, 1.5]})
+
+
+@pytest.mark.parametrize(("text", "missing"), [
+    ("Sharpe 0.8123, or 0.81, or 0.8.", []),
+    ("CAGR 7.46% (7.5%) over 2516 days, 2,516 days.", []),
+    ("Out of sample from 2022-01-03; CI -0.12 to 1.5.", []),
+    ("Step 3 of 8.", []),                              # small integers are ignored
+    ("Since 2015.", []),                               # in the question
+    ("Sharpe 0.92 and CAGR 9.1%.", ["0.92", "9.1%"]),
+    ("From 2021-06-01.", ["2021-06-01"]),
+    ("It made 42 trades.", ["42"]),
+])
+def test_unsupported_numbers(text, missing):
+    assert unsupported_numbers(text, ["Compare since 2015", SOURCE]) == missing
+
+
+# ---- the CLI ----
+
+@pytest.fixture
+def wire_cli(monkeypatch, tmp_path, service):
+    def wire(ollama):
+        monkeypatch.setenv("QBT_AGENT_TRACE_DIR", str(tmp_path / "traces"))
+        monkeypatch.setattr(cli, "OllamaClient", partial(
+            OllamaClient, transport=httpx2.MockTransport(ollama)))
+        monkeypatch.setattr(cli, "ApiClient", partial(
+            ApiClient, transport=httpx2.MockTransport(service)))
+    return wire
+
+
+def test_cli_ask(wire_cli, service, capsys, tmp_path):
+    service.routes["GET /models"] = {"models": []}
+    ollama = FakeOllama(call("list_models"), answer("No model is registered."))
+    wire_cli(ollama)
+    assert cli.main(["ask", "Which models are there?", "--model", "llama3.2:3b"]) == 0
+    out = capsys.readouterr().out
+    assert "[1] model" in out and "list_models({})" in out and "0 models" in out
+    assert "No model is registered." in out
+    assert "stop: answered; steps: 2" in out
+    assert ollama.payloads[0]["model"] == "llama3.2:3b"
+    assert len(list((tmp_path / "traces").iterdir())) == 1
+
+
+def test_cli_json_and_failure_exit(wire_cli, capsys):
+    wire_cli(FakeOllama(httpx2.Response(500, json={"error": "boom"})))
+    assert cli.main(["ask", "q", "--json"]) == 1
+    printed = json.loads(capsys.readouterr().out)
+    assert printed["stop_reason"] == "model_error"
+    assert printed["trace"][0]["type"] == "start"
+
+
+@pytest.mark.parametrize("argv", [["ask", "q", "--max-steps", "9"], ["ask", "  "], []])
+def test_cli_bad_arguments(argv):
+    with pytest.raises(SystemExit) as exc:
+        cli.main(argv)
+    assert exc.value.code == 2
