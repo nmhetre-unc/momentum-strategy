@@ -79,18 +79,19 @@ def test_no_argument_tools_reject_arguments(toolbox, service):
 
 # ---- list_strategies ----
 
-def test_list_strategies_drops_the_schemas(toolbox, service):
+def test_list_strategies_keeps_names_first_sentences_and_limits(toolbox, service):
     service.routes["GET /strategies"] = {"strategies": [{
-        "name": "sma_crossover", "family": "trend", "description": "Two SMAs.",
+        "name": "sma_crossover", "family": "trend",
+        "description": "Long when the short SMA is above the long one. A crude trend filter.",
         "params_schema": {"type": "object", "properties": {
             "short_window": {"type": "integer", "minimum": 5, "maximum": 100}}},
         "defaults": {"short_window": 50}, "version": 1, "schema_hash": "ab" * 32}]}
     outcome = toolbox.call("list_strategies", {})
     assert outcome.error is None
     [info] = outcome.result["strategies"]
-    assert info == {"name": "sma_crossover", "family": "trend", "learns_from_history": False,
-                    "description": "Two SMAs.", "defaults": {"short_window": 50},
-                    "bounds": {"short_window": [5, 100]}}
+    assert info == {"name": "sma_crossover",
+                    "description": "Long when the short SMA is above the long one.",
+                    "params": {"short_window": [5, 100]}}
     assert outcome.summary == "1 strategies: sma_crossover"
 
 

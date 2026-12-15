@@ -49,18 +49,20 @@ class FakeOllama:
         if isinstance(reply, httpx2.Response):
             return reply
         done_reason = reply.pop("done_reason", "stop")
+        counts = reply.pop("counts", {})  # overrides Ollama's counters for this reply
         n = len(self.payloads)
         return httpx2.Response(200, json={"model": "qwen3:4b", "message": reply, "done": True,
                                           "done_reason": done_reason,
                                           "prompt_eval_count": 1000 + n, "eval_count": 20 + n,
-                                          "eval_duration": 1_000_000 * n})
+                                          "eval_duration": 1_000_000 * n} | counts)
 
     def tool_messages(self, index=-1):
         return [m for m in self.payloads[index]["messages"] if m["role"] == "tool"]
 
 
-def make_agent(ollama, toolbox, tmp_path, **kwargs):
-    llm = OllamaClient("http://ollama.test", "qwen3:4b", transport=httpx2.MockTransport(ollama))
+def make_agent(ollama, toolbox, tmp_path, num_ctx=8192, **kwargs):
+    llm = OllamaClient("http://ollama.test", "qwen3:4b", num_ctx=num_ctx,
+                       transport=httpx2.MockTransport(ollama))
     return Agent(llm, toolbox, trace_dir=tmp_path / "traces", api_url="http://api.test",
                  **kwargs)
 
@@ -243,6 +245,74 @@ def test_each_run_gets_its_own_trace_file(tmp_path, toolbox):
     assert first.trace_path != second.trace_path
     assert sorted(p.name for p in (tmp_path / "traces").iterdir()) == sorted(
         [first.trace_path.name, second.trace_path.name])
+
+
+def test_cacheable_prefix_is_byte_identical_across_calls_and_runs(tmp_path, toolbox, service):
+    # Ollama reuses its cached prompt only up to the first differing byte,
+    # so the system message, tools, options and keep_alive must not vary
+    # between the calls of a run or between runs.
+    service.routes["GET /strategies"] = STRATEGIES
+    ollama = FakeOllama(call("list_strategies"), answer("Two strategies."),
+                        call("list_models"), answer("No models."))
+    service.routes["GET /models"] = {"models": []}
+    agent = make_agent(ollama, toolbox, tmp_path)
+    agent.ask("Which strategies?")
+    agent.ask("Which models?")
+    prefixes = {json.dumps([p["messages"][0], p["tools"], p["options"], p["keep_alive"],
+                            p["think"]]) for p in ollama.payloads}
+    assert len(ollama.payloads) == 4
+    assert len(prefixes) == 1
+    assert ollama.payloads[0]["keep_alive"] == "30m"
+
+
+def test_trace_records_ollama_durations(tmp_path, toolbox):
+    ollama = FakeOllama(answer("Hello.") | {"counts": {
+        "prompt_eval_duration": 70_000_000, "load_duration": 5_000_000,
+        "total_duration": 90_000_000}})
+    run = make_agent(ollama, toolbox, tmp_path).ask("hi")
+    [model] = [e for e in trace_lines(run) if e["type"] == "model"]
+    assert (model["prompt_eval_duration"], model["load_duration"],
+            model["total_duration"]) == (70_000_000, 5_000_000, 90_000_000)
+
+
+def test_context_full_before_a_call_that_would_not_fit(tmp_path, toolbox, service):
+    # num_ctx 1700 leaves 1188 prompt tokens after num_predict 512. After
+    # call 2 the prompt is 1150 + 30 reply tokens; list_models' result
+    # (~50 chars, 16 tokens at 3 chars/token) would make it 1196: too many.
+    service.routes["GET /strategies"] = STRATEGIES
+    service.routes["GET /models"] = {"models": []}
+    ollama = FakeOllama(call("list_strategies"),
+                        call("list_models") | {"counts": {"prompt_eval_count": 1150,
+                                                          "eval_count": 30}},
+                        answer("never sent"))
+    run = make_agent(ollama, toolbox, tmp_path, num_ctx=1700).ask("q")
+    note = len(json.dumps(toolbox.call("list_models", {}).result))
+    assert 1180 + note // 3 > 1188 >= 1180
+    assert run.stop_reason == "context_full", run.error
+    assert run.answer is None
+    assert len(ollama.payloads) == 2           # the third call was never made
+    assert "num_ctx=1700" in run.error
+    assert trace_lines(run)[-1]["stop_reason"] == "context_full"
+
+
+def test_context_full_when_ollama_drops_messages(tmp_path, toolbox, service):
+    # A shorter prompt than the call before means Ollama cut the
+    # conversation to fit; the reply is not taken as an answer.
+    service.routes["GET /strategies"] = STRATEGIES
+    ollama = FakeOllama(call("list_strategies") | {"counts": {"prompt_eval_count": 3000}},
+                        answer("An answer from a cut-down conversation.")
+                        | {"counts": {"prompt_eval_count": 2100}})
+    run = make_agent(ollama, toolbox, tmp_path).ask("q")
+    assert run.stop_reason == "context_full"
+    assert run.answer is None
+    assert "2100-token prompt after a 3000-token one" in run.error
+
+
+def test_room_left_is_not_context_full(tmp_path, toolbox, service):
+    service.routes["GET /strategies"] = STRATEGIES
+    ollama = FakeOllama(call("list_strategies"), answer("Two strategies."))
+    run = make_agent(ollama, toolbox, tmp_path, num_ctx=2048).ask("q")
+    assert run.stop_reason == "answered"
 
 
 def test_max_steps_bounds(tmp_path, toolbox):

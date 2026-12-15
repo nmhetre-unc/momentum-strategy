@@ -14,12 +14,13 @@ come back to the model as {"error": "..."} so it can correct itself;
 nothing here raises into the agent loop.
 
 What goes back to the model is a summary, not the raw response: the
-strategy list without its JSON Schemas, a job's headline metrics. A
-succeeded backtest reports two Sharpe ratios, both computed by code
-rather than by the model: `sharpe_full_window` (the service's metric)
-and `sharpe_out_of_sample` (qbt_agent.sharpe, over the days a learning
-strategy was allowed to trade; the same number for a rule strategy,
-which learns nothing). `sharpe_out_of_sample_basis` says which.
+strategy list as names, first sentences and parameter limits, and a
+job's headline metrics. A succeeded backtest reports two Sharpe
+ratios, both computed by code rather than by the model:
+`sharpe_full_window` (the service's metric) and `sharpe_out_of_sample`
+(qbt_agent.sharpe, over the days a learning strategy was allowed to
+trade; the same number for a rule strategy, which learns nothing).
+`sharpe_out_of_sample_basis` says which.
 """
 
 import json
@@ -35,7 +36,7 @@ from qbt.strategies import learns_from_history
 from qbt_agent.api_client import ApiClient, ApiError
 from qbt_agent.sharpe import full_window_matches, window_sharpe
 from qbt_service.api import PredictRequest
-from qbt_service.models import SERVED_STRATEGIES, BacktestRequestBase, request_adapter, request_hash
+from qbt_service.models import SERVED_STRATEGIES, request_adapter, request_hash
 
 DONE = ("succeeded", "failed")
 # full_report() keys passed on to the model besides the Sharpe ratios.
@@ -57,80 +58,55 @@ class ToolOutcome:
     error: str | None = None
 
 
-def _field_description(name: str) -> str:
-    field = BacktestRequestBase.model_fields[name]
-    text = field.description or ""
-    if not field.is_required():
-        text += f" Default {field.default}."
-    return text.strip()
-
-
 def _no_arguments(description: str) -> dict[str, Any]:
-    return {"description": description,
-            "parameters": {"type": "object", "properties": {}, "additionalProperties": False}}
+    return {"description": description, "parameters": {"type": "object", "properties": {}}}
 
 
 # Hand-written rather than generated: the request models' discriminated
-# union is far larger than a 4B model handles reliably. The property set,
-# the enum and the descriptions come from the models, and
-# tests/agent/test_tools.py checks the schema against them.
+# union is far larger than a 4B model handles reliably. Kept short, because
+# the schemas are part of every prompt (764 tokens before E1's trim): only
+# what the model needs to pick a tool and fill its arguments. Unknown
+# arguments are still rejected, by the request models (extra="forbid"), so
+# the schemas need no additionalProperties. tests/agent/test_tools.py
+# checks the property set and the enum against the models.
 TOOL_SPECS: dict[str, dict[str, Any]] = {
     "list_strategies": _no_arguments(
-        "List the strategies run_backtest accepts, with each one's family, description, "
-        "default parameters and parameter bounds."),
+        "List strategy names, descriptions and parameter limits."),
     "run_backtest": {
         "description": (
-            "Run one backtest on the service and wait for it to finish. Returns its status and, "
-            "once succeeded, its metrics, including sharpe_full_window and "
-            "sharpe_out_of_sample. If it is still running at the timeout, returns its job_id: "
-            "call get_backtest with it later."),
+            "Run a backtest and return its metrics, including sharpe_full_window and "
+            "sharpe_out_of_sample. On timeout returns a job_id for get_backtest."),
         "parameters": {
             "type": "object",
             "properties": {
-                "strategy": {"type": "string", "enum": list(SERVED_STRATEGIES),
-                             "description": "Strategy name, from list_strategies."},
-                "ticker": {"type": "string", "description": _field_description("ticker")},
-                "start": {"type": "string", "format": "date",
-                          "description": _field_description("start") + " YYYY-MM-DD."},
-                "end": {"type": "string", "format": "date",
-                        "description": _field_description("end") + " YYYY-MM-DD."},
-                "params": {"type": "object",
-                           "description": "Strategy parameters by name; omit to use the "
-                                          "defaults from list_strategies."},
-                "cost_bps": {"type": "number", "description": _field_description("cost_bps")},
-                "n_boot": {"type": "integer", "description": _field_description("n_boot")},
+                "strategy": {"type": "string", "enum": list(SERVED_STRATEGIES)},
+                "ticker": {"type": "string", "description": "e.g. SPY"},
+                "start": {"type": "string", "description": "YYYY-MM-DD, inclusive"},
+                "end": {"type": "string", "description": "YYYY-MM-DD, exclusive"},
+                "params": {"type": "object", "description": "omit for defaults"},
+                "cost_bps": {"type": "number", "description": "default 5"},
             },
             "required": ["strategy", "ticker", "start", "end"],
-            "additionalProperties": False,
         },
     },
     "get_backtest": {
-        "description": "Get a backtest job by id: its status and, once succeeded, its metrics "
-                       "(the same fields run_backtest returns).",
-        "parameters": {
-            "type": "object",
-            "properties": {"job_id": {"type": "string", "format": "uuid",
-                                      "description": "The job_id run_backtest returned."}},
-            "required": ["job_id"],
-            "additionalProperties": False,
-        },
+        "description": "Get a backtest by the job_id run_backtest returned.",
+        "parameters": {"type": "object", "properties": {"job_id": {"type": "string"}},
+                       "required": ["job_id"]},
     },
     "list_models": _no_arguments(
-        "List the registered monthly prediction models, each with its out-of-sample accuracy "
-        "and the baseline it had to beat."),
+        "List registered monthly prediction models with out-of-sample accuracy."),
     "predict": {
-        "description": "Forecast the month after the latest complete month with a registered "
-                       "model. Returns the prediction, its class probabilities and the model's "
-                       "out-of-sample accuracy against its baseline.",
-        "parameters": {
-            "type": "object",
-            "properties": {"version": {
-                "type": "integer", "minimum": 1,
-                "description": PredictRequest.model_fields["version"].description}},
-            "additionalProperties": False,
-        },
+        "description": "Forecast next month with a registered model.",
+        "parameters": {"type": "object", "properties": {
+            "version": {"type": "integer", "description": "omit for the latest"}}},
     },
 }
+
+
+def _first_sentence(text: str) -> str:
+    head, dot, _ = text.partition(". ")
+    return head + "." if dot else text
 
 
 def _round(value: Any) -> Any:
@@ -212,16 +188,17 @@ class Toolbox:
     def list_strategies(self, arguments: dict[str, Any]) -> ToolOutcome:
         self._no_arguments(arguments)
         body = self.api.get("/strategies")
+        # Name, the description's first sentence and each parameter's
+        # limits: this result is re-sent on every later call, so it is cut to
+        # what choosing a strategy and its params needs (495 tokens before
+        # E1's trim). Omitted params take the service's defaults.
         strategies = []
         for info in body["strategies"]:
             properties = info.get("params_schema", {}).get("properties", {})
             strategies.append({
                 "name": info["name"],
-                "family": info["family"],
-                "learns_from_history": learns_from_history(info["name"]),
-                "description": info["description"],
-                "defaults": info["defaults"],
-                "bounds": {name: [spec.get("minimum"), spec.get("maximum")]
+                "description": _first_sentence(info["description"]),
+                "params": {name: [spec.get("minimum"), spec.get("maximum")]
                            for name, spec in properties.items()},
             })
         names = ", ".join(s["name"] for s in strategies)

@@ -6,15 +6,26 @@ A step is one model call. The loop stops when the model answers, after
 MAX_STEPS calls, when it repeats the previous tool call with the same
 arguments (a small model that does this is stuck, and running the call
 again would return the same result), when a reply is cut off at
-num_predict without a tool call ("truncated"), or when Ollama fails. It never
-makes up an answer: on any stop but "answered", `answer` is None.
+num_predict without a tool call ("truncated"), when the conversation no
+longer fits the model's context window ("context_full", below), or when
+Ollama fails. It never makes up an answer: on any stop but "answered",
+`answer` is None.
+
+Ollama does not fail when a prompt outgrows num_ctx: it silently drops
+the oldest messages, so the model would answer without some of its tool
+results. The loop stops first: before a call, when the previous prompt
+plus its reply plus the new tool results (at a conservative
+CHARS_PER_TOKEN) would leave less than num_predict tokens of room; and
+after one, when Ollama reports a shorter prompt than the call before it
+(the conversation only grows, so a shorter prompt means it dropped some).
 
 Every run is traced to its own JSONL file, written as it goes so a run
 that dies part way still leaves its steps:
 
     {"type": "start", run_id, started_at, question, model, api_url, max_steps}
     {"type": "model", step, latency_ms, tool_calls, done_reason, prompt_eval_count,
-                      eval_count, eval_duration (ns), content}           per model call
+                      eval_count, eval_duration, prompt_eval_duration, load_duration,
+                      total_duration (durations in ns), content}       per model call
     {"type": "tool",  step, tool, args, result_summary, latency_ms, error}
     {"type": "end",   answer, stop_reason, error, steps_used, total_latency_ms,
                       unsupported_numbers}
@@ -35,7 +46,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from qbt_agent.ollama import OllamaClient, OllamaError
+from qbt_agent.ollama import OPTIONS, OllamaClient, OllamaError
 from qbt_agent.tools import Toolbox
 
 MAX_STEPS = 8
@@ -60,7 +71,12 @@ period, so read sharpe_out_of_sample_basis and say which window each number cove
 - Answer in a few sentences: the conclusion, the numbers, the ticker and the windows."""
 
 STOP_REASONS = ("answered", "max_steps", "repeated_call", "model_error", "empty_answer",
-                "truncated")
+                "truncated", "context_full")
+
+# Characters per token used to estimate the tokens of new tool results.
+# Their JSON measured 3.45 with qwen3's tokenizer; 3 over-counts, so the
+# check stops a little early rather than late.
+CHARS_PER_TOKEN = 3
 
 _THINK = re.compile(r"<think>.*?</think>", re.DOTALL)
 _DATE = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
@@ -174,8 +190,19 @@ class Agent:
         sources = [run.question]
         schemas = self.tools.schemas()
         previous: str | None = None
+        room = self.llm.num_ctx - int(OPTIONS["num_predict"])
+        last_prompt: int | None = None   # the previous call's prompt tokens
+        used: int | None = None          # ... plus its reply's tokens
+        new_chars = 0                    # tool results added since that call
 
         for step in range(1, self.max_steps + 1):
+            if used is not None and used + new_chars // CHARS_PER_TOKEN > room:
+                estimate = used + new_chars // CHARS_PER_TOKEN
+                run.stop_reason = "context_full"
+                run.error = (f"the next prompt (about {estimate} tokens) would leave less than "
+                             f"num_predict={OPTIONS['num_predict']} tokens of the "
+                             f"num_ctx={self.llm.num_ctx} context for the reply")
+                return
             run.steps_used = step
             started = time.perf_counter()
             try:
@@ -192,6 +219,16 @@ class Agent:
                     "tool_calls": [c.get("function", {}).get("name") for c in calls],
                     "done_reason": reply.done_reason, **reply.usage(),
                     "content": content[:500] or None})
+
+            prompt = reply.prompt_eval_count
+            if prompt is not None and last_prompt is not None and prompt < last_prompt:
+                run.stop_reason = "context_full"
+                run.error = (f"Ollama read a {prompt}-token prompt after a {last_prompt}-token "
+                             f"one: it dropped messages to fit num_ctx={self.llm.num_ctx}")
+                return
+            if prompt is not None:
+                last_prompt = prompt
+                used, new_chars = prompt + (reply.eval_count or 0), 0
 
             if not calls and reply.done_reason == "length":
                 # Cut off at num_predict: a fragment, often of reasoning
@@ -229,6 +266,7 @@ class Agent:
                         "result_summary": outcome.summary, "latency_ms": _ms(started),
                         "error": outcome.error})
                 content_json = json.dumps(outcome.result, default=str)
+                new_chars += len(content_json)
                 sources.append(content_json)
                 messages.append({"role": "tool", "tool_name": name, "content": content_json})
 

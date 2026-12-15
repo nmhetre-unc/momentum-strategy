@@ -70,7 +70,7 @@ def main(argv: list[str] | None = None) -> int:
     model = args.model or settings.model
     api_url = args.api_url or settings.api_url
     llm = OllamaClient(settings.ollama_url, model, timeout=settings.ollama_timeout_seconds,
-                       num_ctx=settings.num_ctx)
+                       num_ctx=settings.num_ctx, keep_alive=settings.keep_alive)
     api = ApiClient(api_url)
     try:
         tools = Toolbox(api, backtest_timeout_seconds=settings.backtest_timeout_seconds,
