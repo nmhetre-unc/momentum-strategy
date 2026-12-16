@@ -26,18 +26,23 @@ def test_chat_sends_tools_and_returns_the_message():
         return httpx2.Response(200, json={"model": "qwen3:4b", "message": message,
                                           "done": True, "done_reason": "stop",
                                           "prompt_eval_count": 1200, "eval_count": 25,
-                                          "eval_duration": 9_500_000_000})
+                                          "eval_duration": 9_500_000_000,
+                                          "prompt_eval_duration": 80_000_000,
+                                          "load_duration": 12_000_000,
+                                          "total_duration": 9_700_000_000})
 
     tools = Toolbox.schemas()
     reply = ollama(handler).chat([{"role": "user", "content": "hi"}], tools)
     assert reply.message == message
     assert reply.done_reason == "stop"
     assert reply.usage() == {"prompt_eval_count": 1200, "eval_count": 25,
-                             "eval_duration": 9_500_000_000}
+                             "eval_duration": 9_500_000_000,
+                             "prompt_eval_duration": 80_000_000, "load_duration": 12_000_000,
+                             "total_duration": 9_700_000_000}
     [(path, payload)] = sent
     assert path == "/api/chat"
     assert payload == {"model": "qwen3:4b", "messages": [{"role": "user", "content": "hi"}],
-                       "tools": tools, "stream": False, "think": False,
+                       "tools": tools, "stream": False, "think": False, "keep_alive": "30m",
                        "options": {"temperature": 0, "num_predict": 512,
                                    "repeat_penalty": 1.15, "num_ctx": 4096}}
 
@@ -75,6 +80,12 @@ def test_settings_defaults():
     assert settings.ollama_url == "http://localhost:11434"
     assert settings.api_url == "http://localhost:8000"
     assert settings.trace_dir == "results/agent/traces"
+    assert settings.keep_alive == "30m"
+
+
+@pytest.mark.parametrize("value", ["30m", "1h", "1h30m", "-1", "0", "300", "2.5s"])
+def test_settings_keep_alive(value):
+    assert AgentSettings.from_env({"QBT_AGENT_KEEP_ALIVE": value}).keep_alive == value
 
 
 def test_settings_from_env():
@@ -88,7 +99,10 @@ def test_settings_from_env():
 
 
 @pytest.mark.parametrize(("name", "value"), [("QBT_AGENT_BACKTEST_TIMEOUT", "0"),
-                                             ("QBT_AGENT_NUM_CTX", "lots")])
+                                             ("QBT_AGENT_NUM_CTX", "lots"),
+                                             ("QBT_AGENT_KEEP_ALIVE", "forever"),
+                                             ("QBT_AGENT_KEEP_ALIVE", "30 m"),
+                                             ("QBT_AGENT_KEEP_ALIVE", "")])
 def test_settings_reject_bad_values(name, value):
     with pytest.raises(ValueError, match=name):
         AgentSettings.from_env({name: value})

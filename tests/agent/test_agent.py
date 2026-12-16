@@ -12,7 +12,7 @@ import httpx2
 import pytest
 
 import qbt_agent.__main__ as cli
-from qbt_agent.agent import MAX_STEPS, SYSTEM_PROMPT, Agent, unsupported_numbers
+from qbt_agent.agent import MAX_STEPS, SYSTEM_PROMPT, Agent, rank_backtests, unsupported_numbers
 from qbt_agent.api_client import ApiClient
 from qbt_agent.ollama import OllamaClient
 
@@ -49,18 +49,20 @@ class FakeOllama:
         if isinstance(reply, httpx2.Response):
             return reply
         done_reason = reply.pop("done_reason", "stop")
+        counts = reply.pop("counts", {})  # overrides Ollama's counters for this reply
         n = len(self.payloads)
         return httpx2.Response(200, json={"model": "qwen3:4b", "message": reply, "done": True,
                                           "done_reason": done_reason,
                                           "prompt_eval_count": 1000 + n, "eval_count": 20 + n,
-                                          "eval_duration": 1_000_000 * n})
+                                          "eval_duration": 1_000_000 * n} | counts)
 
     def tool_messages(self, index=-1):
         return [m for m in self.payloads[index]["messages"] if m["role"] == "tool"]
 
 
-def make_agent(ollama, toolbox, tmp_path, **kwargs):
-    llm = OllamaClient("http://ollama.test", "qwen3:4b", transport=httpx2.MockTransport(ollama))
+def make_agent(ollama, toolbox, tmp_path, num_ctx=8192, **kwargs):
+    llm = OllamaClient("http://ollama.test", "qwen3:4b", num_ctx=num_ctx,
+                       transport=httpx2.MockTransport(ollama))
     return Agent(llm, toolbox, trace_dir=tmp_path / "traces", api_url="http://api.test",
                  **kwargs)
 
@@ -180,7 +182,7 @@ def test_recovers_from_bad_arguments(tmp_path, toolbox, service, rule_run):
     service.routes["POST /backtests"] = {"id": JOB_ID, "status": "queued",
                                          "href": f"/backtests/{JOB_ID}"}
     service.routes[f"GET /backtests/{JOB_ID}"] = rule_run.job()
-    bad = call("run_backtest", strategy="sma_crossover", params={"short_window": "20"},
+    bad = call("run_backtest", strategy="sma_crossover", params={"short_window": "twenty"},
                **BACKTEST)
     good = call("run_backtest", strategy="sma_crossover", params={"short_window": 20},
                 **BACKTEST)
@@ -243,6 +245,74 @@ def test_each_run_gets_its_own_trace_file(tmp_path, toolbox):
     assert first.trace_path != second.trace_path
     assert sorted(p.name for p in (tmp_path / "traces").iterdir()) == sorted(
         [first.trace_path.name, second.trace_path.name])
+
+
+def test_cacheable_prefix_is_byte_identical_across_calls_and_runs(tmp_path, toolbox, service):
+    # Ollama reuses its cached prompt only up to the first differing byte,
+    # so the system message, tools, options and keep_alive must not vary
+    # between the calls of a run or between runs.
+    service.routes["GET /strategies"] = STRATEGIES
+    ollama = FakeOllama(call("list_strategies"), answer("Two strategies."),
+                        call("list_models"), answer("No models."))
+    service.routes["GET /models"] = {"models": []}
+    agent = make_agent(ollama, toolbox, tmp_path)
+    agent.ask("Which strategies?")
+    agent.ask("Which models?")
+    prefixes = {json.dumps([p["messages"][0], p["tools"], p["options"], p["keep_alive"],
+                            p["think"]]) for p in ollama.payloads}
+    assert len(ollama.payloads) == 4
+    assert len(prefixes) == 1
+    assert ollama.payloads[0]["keep_alive"] == "30m"
+
+
+def test_trace_records_ollama_durations(tmp_path, toolbox):
+    ollama = FakeOllama(answer("Hello.") | {"counts": {
+        "prompt_eval_duration": 70_000_000, "load_duration": 5_000_000,
+        "total_duration": 90_000_000}})
+    run = make_agent(ollama, toolbox, tmp_path).ask("hi")
+    [model] = [e for e in trace_lines(run) if e["type"] == "model"]
+    assert (model["prompt_eval_duration"], model["load_duration"],
+            model["total_duration"]) == (70_000_000, 5_000_000, 90_000_000)
+
+
+def test_context_full_before_a_call_that_would_not_fit(tmp_path, toolbox, service):
+    # num_ctx 1700 leaves 1188 prompt tokens after num_predict 512. After
+    # call 2 the prompt is 1150 + 30 reply tokens; list_models' result
+    # (~50 chars, 16 tokens at 3 chars/token) would make it 1196: too many.
+    service.routes["GET /strategies"] = STRATEGIES
+    service.routes["GET /models"] = {"models": []}
+    ollama = FakeOllama(call("list_strategies"),
+                        call("list_models") | {"counts": {"prompt_eval_count": 1150,
+                                                          "eval_count": 30}},
+                        answer("never sent"))
+    run = make_agent(ollama, toolbox, tmp_path, num_ctx=1700).ask("q")
+    note = len(json.dumps(toolbox.call("list_models", {}).result))
+    assert 1180 + note // 3 > 1188 >= 1180
+    assert run.stop_reason == "context_full", run.error
+    assert run.answer is None
+    assert len(ollama.payloads) == 2           # the third call was never made
+    assert "num_ctx=1700" in run.error
+    assert trace_lines(run)[-1]["stop_reason"] == "context_full"
+
+
+def test_a_prompt_that_shrinks_is_not_context_full(tmp_path, toolbox, service):
+    # Llama 3.2's template renders the tool schemas only in a trailing user
+    # message, so once a tool result follows it the prompt is shorter
+    # (700 -> 607 tokens in the E2 run). That is not dropped messages.
+    service.routes["GET /strategies"] = STRATEGIES
+    ollama = FakeOllama(call("list_strategies") | {"counts": {"prompt_eval_count": 700}},
+                        answer("ml_direction and sma_crossover.")
+                        | {"counts": {"prompt_eval_count": 607}})
+    run = make_agent(ollama, toolbox, tmp_path).ask("Which strategies?")
+    assert run.stop_reason == "answered", run.error
+    assert run.answer == "ml_direction and sma_crossover."
+
+
+def test_room_left_is_not_context_full(tmp_path, toolbox, service):
+    service.routes["GET /strategies"] = STRATEGIES
+    ollama = FakeOllama(call("list_strategies"), answer("Two strategies."))
+    run = make_agent(ollama, toolbox, tmp_path, num_ctx=2048).ask("q")
+    assert run.stop_reason == "answered"
 
 
 def test_max_steps_bounds(tmp_path, toolbox):
@@ -309,3 +379,127 @@ def test_cli_bad_arguments(argv):
     with pytest.raises(SystemExit) as exc:
         cli.main(argv)
     assert exc.value.code == 2
+
+
+# ---- ranking ----
+
+def bt(strategy, sharpe, **overrides):
+    return {"status": "succeeded", "strategy": strategy, "params": {}, "ticker": "SPY",
+            "start": "2015-01-01", "end_exclusive": "2025-01-01", "cost_bps": 5.0,
+            "sharpe_out_of_sample": sharpe, "out_of_sample_from": "2015-01-01"} | overrides
+
+
+def test_rank_backtests():
+    a, b, c = bt("momentum", 0.83), bt("ml_direction", 0.62), bt("sma_crossover", 0.69)
+    assert rank_backtests(a, [a]) is None
+    ranking = rank_backtests(c, [a, b, c])
+    assert [(e["rank"], e["strategy"]) for e in ranking["ranking_by_sharpe_out_of_sample"]] == [
+        (1, "momentum"), (2, "sma_crossover"), (3, "ml_direction")]
+    assert ranking["highest_sharpe_out_of_sample"] == "momentum"
+    # Only the latest result's ticker, window and cost are ranked together.
+    other = bt("mean_reversion", 2.0, start="2010-01-01")
+    assert rank_backtests(other, [a, b, other]) is None
+    assert rank_backtests(b, [a, b, other])["highest_sharpe_out_of_sample"] == "momentum"
+    # The same strategy and params twice count once.
+    assert rank_backtests(a, [a, a]) is None
+
+
+def test_rank_backtests_ties_variants_and_nulls():
+    a, b = bt("momentum", 0.5), bt("sma_crossover", 0.5)
+    ranking = rank_backtests(b, [a, b])
+    assert [e["rank"] for e in ranking["ranking_by_sharpe_out_of_sample"]] == [1, 1]
+    assert ranking["highest_sharpe_out_of_sample"] == ["momentum", "sma_crossover"]
+    # Two parameter sets of one strategy: the entries say which is which.
+    long = bt("momentum", 0.9, params={"lookback": 60})
+    entries = rank_backtests(long, [a, long])["ranking_by_sharpe_out_of_sample"]
+    assert entries[0]["params"] == {"lookback": 60} and entries[1]["params"] == {}
+    # A learning strategy with no out-of-sample days is listed, not ranked.
+    ml = bt("ml_direction", None, out_of_sample_from=None)
+    ranking = rank_backtests(ml, [a, b, ml])
+    assert ranking["not_ranked"]["strategies"] == ["ml_direction"]
+    assert len(ranking["ranking_by_sharpe_out_of_sample"]) == 2
+
+
+def test_second_backtest_result_carries_the_ranking(tmp_path, toolbox, service, rule_run,
+                                                    ml_run):
+    service.routes["POST /backtests"] = [
+        {"id": JOB_ID, "status": "queued", "href": f"/backtests/{JOB_ID}"},
+        {"id": JOB_2, "status": "queued", "href": f"/backtests/{JOB_2}"}]
+    service.routes[f"GET /backtests/{JOB_ID}"] = rule_run.job()
+    service.routes[f"GET /backtests/{JOB_2}"] = ml_run.job(id=JOB_2)
+    service.routes[f"GET /backtests/{JOB_2}/series"] = ml_run.series()
+    ollama = FakeOllama(call("run_backtest", strategy="sma_crossover", **BACKTEST),
+                        call("run_backtest", strategy="ml_direction", **BACKTEST),
+                        answer("Done."))
+    run = make_agent(ollama, toolbox, tmp_path).ask("Which is higher?")
+    first, second = (json.loads(m["content"]) for m in ollama.tool_messages())
+    assert "ranking_by_sharpe_out_of_sample" not in first
+    ranked = second["ranking_by_sharpe_out_of_sample"]
+    assert {e["strategy"] for e in ranked} == {"sma_crossover", "ml_direction"}
+    best = max((first, second), key=lambda r: r["sharpe_out_of_sample"])
+    assert second["highest_sharpe_out_of_sample"] == best["strategy"]
+    tools = [e for e in trace_lines(run) if e["type"] == "tool"]
+    assert (tools[0]["ranking"], tools[1]["ranking"]) == (None, best["strategy"])
+
+
+def test_prompt_rules_for_forecasts_and_rankings():
+    assert "Any question about a forecast or prediction needs predict" in SYSTEM_PROMPT
+    assert "highest_sharpe_out_of_sample" in SYSTEM_PROMPT
+
+
+# ---- grounding guard ----
+
+TEXT_CALL = 'I will fix it: {"name": "list_strategies", "parameters": {}}'
+
+
+def test_guard_turns_a_text_tool_call_into_a_real_one(tmp_path, toolbox, service):
+    service.routes["GET /strategies"] = STRATEGIES
+    ollama = FakeOllama(answer(TEXT_CALL), call("list_strategies"),
+                        answer("ml_direction and sma_crossover."))
+    run = make_agent(ollama, toolbox, tmp_path).ask("Which strategies?")
+    assert run.stop_reason == "answered"
+    assert run.guard_triggers == [{"step": 1, "reason": "tool_call_as_text", "numbers": []}]
+    # The corrective message followed the model's text reply.
+    sent = ollama.payloads[1]["messages"]
+    assert sent[-2] == {"role": "assistant", "content": TEXT_CALL}
+    assert sent[-1]["role"] == "user" and "Make a real tool call" in sent[-1]["content"]
+    lines = trace_lines(run)
+    assert [e for e in lines if e["type"] == "guard"] == [
+        {"type": "guard", "step": 1, "reason": "tool_call_as_text", "numbers": []}]
+    assert lines[-1]["guard_triggers"] == run.guard_triggers
+
+
+def test_guard_retries_only_once(tmp_path, toolbox):
+    ollama = FakeOllama(answer(TEXT_CALL), answer(TEXT_CALL))
+    run = make_agent(ollama, toolbox, tmp_path).ask("Which strategies?")
+    assert run.stop_reason == "tool_call_as_text"
+    assert run.answer is None
+    assert len(run.guard_triggers) == 1 and len(ollama.payloads) == 2
+
+
+def test_guard_names_unsupported_numbers(tmp_path, toolbox, service):
+    service.routes["GET /models"] = {"models": []}
+    ollama = FakeOllama(call("list_models"), answer("Its accuracy is 0.91 and 0.88."),
+                        answer("No model is registered."))
+    run = make_agent(ollama, toolbox, tmp_path).ask("How accurate is the model?")
+    assert run.stop_reason == "answered" and run.answer == "No model is registered."
+    assert run.unsupported_numbers == []
+    assert run.guard_triggers == [{"step": 2, "reason": "unsupported_numbers",
+                                   "numbers": ["0.91", "0.88"]}]
+    corrective = ollama.payloads[2]["messages"][-1]["content"]
+    assert "0.91, 0.88" in corrective
+
+
+def test_guard_accepts_a_retry_that_still_has_unsupported_numbers(tmp_path, toolbox):
+    ollama = FakeOllama(answer("About 0.91."), answer("Still about 0.91."))
+    run = make_agent(ollama, toolbox, tmp_path).ask("q")
+    assert run.stop_reason == "answered" and run.answer == "Still about 0.91."
+    assert run.unsupported_numbers == ["0.91"]
+    assert len(run.guard_triggers) == 1
+
+
+def test_guard_needs_a_step_left(tmp_path, toolbox):
+    run = make_agent(FakeOllama(answer("About 0.91.")), toolbox, tmp_path,
+                     max_steps=1).ask("q")
+    assert run.stop_reason == "answered" and run.guard_triggers == []
+    assert run.unsupported_numbers == ["0.91"]

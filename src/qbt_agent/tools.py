@@ -14,15 +14,17 @@ come back to the model as {"error": "..."} so it can correct itself;
 nothing here raises into the agent loop.
 
 What goes back to the model is a summary, not the raw response: the
-strategy list without its JSON Schemas, a job's headline metrics. A
-succeeded backtest reports two Sharpe ratios, both computed by code
-rather than by the model: `sharpe_full_window` (the service's metric)
-and `sharpe_out_of_sample` (qbt_agent.sharpe, over the days a learning
-strategy was allowed to trade; the same number for a rule strategy,
-which learns nothing). `sharpe_out_of_sample_basis` says which.
+strategy list as names, first sentences and parameter limits, and a
+job's headline metrics. A succeeded backtest reports two Sharpe
+ratios, both computed by code rather than by the model:
+`sharpe_full_window` (the service's metric) and `sharpe_out_of_sample`
+(qbt_agent.sharpe, over the days a learning strategy was allowed to
+trade; the same number for a rule strategy, which learns nothing).
+`sharpe_out_of_sample_basis` says which.
 """
 
 import json
+import re
 import time
 import uuid
 from collections.abc import Callable
@@ -35,7 +37,7 @@ from qbt.strategies import learns_from_history
 from qbt_agent.api_client import ApiClient, ApiError
 from qbt_agent.sharpe import full_window_matches, window_sharpe
 from qbt_service.api import PredictRequest
-from qbt_service.models import SERVED_STRATEGIES, BacktestRequestBase, request_adapter, request_hash
+from qbt_service.models import REQUEST_MODELS, SERVED_STRATEGIES, request_adapter, request_hash
 
 DONE = ("succeeded", "failed")
 # full_report() keys passed on to the model besides the Sharpe ratios.
@@ -57,80 +59,147 @@ class ToolOutcome:
     error: str | None = None
 
 
-def _field_description(name: str) -> str:
-    field = BacktestRequestBase.model_fields[name]
-    text = field.description or ""
-    if not field.is_required():
-        text += f" Default {field.default}."
-    return text.strip()
-
-
 def _no_arguments(description: str) -> dict[str, Any]:
-    return {"description": description,
-            "parameters": {"type": "object", "properties": {}, "additionalProperties": False}}
+    return {"description": description, "parameters": {"type": "object", "properties": {}}}
+
+
+def _limits(spec: dict[str, Any]) -> str:
+    low, high = spec.get("minimum"), spec.get("maximum")
+    if low is not None and high is not None:
+        return f"{low} to {high}"
+    if low is not None:
+        return f">= {low}"
+    return f"<= {high}" if high is not None else ""
+
+
+def _param_properties() -> dict[str, dict[str, Any]]:
+    """
+    Every served strategy's parameters, by name, from the request models:
+    type, and the strategy (or strategies) it belongs to with its limits.
+    Used to coerce quoted numbers and to write params' description; not
+    exposed as schema properties, because listed as slots a small model
+    fills them in unasked (the first fix round: 11 of 18 backtest calls
+    carried parameter values no question gave).
+    """
+    merged: dict[str, dict[str, Any]] = {}
+    for strategy in SERVED_STRATEGIES:
+        params_model = REQUEST_MODELS[strategy].model_fields["params"].annotation
+        schema = params_model.model_json_schema()  # type: ignore[union-attr]
+        for name, spec in schema.get("properties", {}).items():
+            where = f"{strategy} {_limits(spec)}".strip()
+            if name in merged:
+                if merged[name]["type"] != spec.get("type"):
+                    raise TypeError(f"parameter {name!r} has different types across strategies")
+                merged[name]["description"] += f"; {where}"
+            else:
+                merged[name] = {"type": spec.get("type", "number"), "description": where}
+    return merged
+
+
+PARAM_PROPERTIES = _param_properties()
+
+
+def _params_description() -> str:
+    by_strategy: dict[str, list[str]] = {}
+    for name, spec in PARAM_PROPERTIES.items():
+        for owner in spec["description"].split("; "):
+            strategy, _, limits = owner.partition(" ")
+            by_strategy.setdefault(strategy, []).append(f"{name} {limits}".strip())
+    names = "; ".join(f"{strategy}: {', '.join(params)}"
+                      for strategy, params in by_strategy.items())
+    return (f"Parameter names and limits: {names}. Set only values the question states; "
+            f"omit the rest to use the defaults.")
 
 
 # Hand-written rather than generated: the request models' discriminated
-# union is far larger than a 4B model handles reliably. The property set,
-# the enum and the descriptions come from the models, and
-# tests/agent/test_tools.py checks the schema against them.
+# union is far larger than a 4B model handles reliably. Kept short, because
+# the schemas are part of every prompt (764 tokens before E1's trim): only
+# what the model needs to pick a tool and fill its arguments. Unknown
+# arguments are still rejected, by the request models (extra="forbid"), so
+# the schemas need no additionalProperties. tests/agent/test_tools.py
+# checks the property set and the enum against the models.
 TOOL_SPECS: dict[str, dict[str, Any]] = {
     "list_strategies": _no_arguments(
-        "List the strategies run_backtest accepts, with each one's family, description, "
-        "default parameters and parameter bounds."),
+        "List strategy names, descriptions and parameter limits."),
     "run_backtest": {
         "description": (
-            "Run one backtest on the service and wait for it to finish. Returns its status and, "
-            "once succeeded, its metrics, including sharpe_full_window and "
-            "sharpe_out_of_sample. If it is still running at the timeout, returns its job_id: "
-            "call get_backtest with it later."),
+            "Run a backtest and return its metrics, including sharpe_full_window and "
+            "sharpe_out_of_sample. On timeout returns a job_id for get_backtest."),
         "parameters": {
             "type": "object",
             "properties": {
-                "strategy": {"type": "string", "enum": list(SERVED_STRATEGIES),
-                             "description": "Strategy name, from list_strategies."},
-                "ticker": {"type": "string", "description": _field_description("ticker")},
-                "start": {"type": "string", "format": "date",
-                          "description": _field_description("start") + " YYYY-MM-DD."},
-                "end": {"type": "string", "format": "date",
-                        "description": _field_description("end") + " YYYY-MM-DD."},
-                "params": {"type": "object",
-                           "description": "Strategy parameters by name; omit to use the "
-                                          "defaults from list_strategies."},
-                "cost_bps": {"type": "number", "description": _field_description("cost_bps")},
-                "n_boot": {"type": "integer", "description": _field_description("n_boot")},
+                "strategy": {"type": "string", "enum": list(SERVED_STRATEGIES)},
+                "ticker": {"type": "string", "description": "e.g. SPY"},
+                "start": {"type": "string", "description": "YYYY-MM-DD, inclusive"},
+                "end": {"type": "string", "description": "YYYY-MM-DD, exclusive"},
+                "params": {"type": "object", "description": _params_description()},
+                "cost_bps": {"type": "number", "description": "default 5"},
             },
             "required": ["strategy", "ticker", "start", "end"],
-            "additionalProperties": False,
         },
     },
     "get_backtest": {
-        "description": "Get a backtest job by id: its status and, once succeeded, its metrics "
-                       "(the same fields run_backtest returns).",
-        "parameters": {
-            "type": "object",
-            "properties": {"job_id": {"type": "string", "format": "uuid",
-                                      "description": "The job_id run_backtest returned."}},
-            "required": ["job_id"],
-            "additionalProperties": False,
-        },
+        "description": "Get a backtest by the job_id run_backtest returned.",
+        "parameters": {"type": "object", "properties": {"job_id": {"type": "string"}},
+                       "required": ["job_id"]},
     },
     "list_models": _no_arguments(
-        "List the registered monthly prediction models, each with its out-of-sample accuracy "
-        "and the baseline it had to beat."),
+        "List registered monthly prediction models with out-of-sample accuracy. Does not "
+        "forecast: call predict for any forecast or prediction."),
     "predict": {
-        "description": "Forecast the month after the latest complete month with a registered "
-                       "model. Returns the prediction, its class probabilities and the model's "
-                       "out-of-sample accuracy against its baseline.",
-        "parameters": {
-            "type": "object",
-            "properties": {"version": {
-                "type": "integer", "minimum": 1,
-                "description": PredictRequest.model_fields["version"].description}},
-            "additionalProperties": False,
-        },
+        "description": "The only tool that forecasts: next month's prediction from a "
+                       "registered model, with probabilities. Call it for any forecast or "
+                       "prediction question.",
+        "parameters": {"type": "object", "properties": {
+            "version": {"type": "integer", "description": "omit for the latest"}}},
     },
 }
+
+
+_NUMERIC = re.compile(r"\s*[-+]?(\d+(\.\d*)?|\.\d+)([eE][-+]?\d+)?\s*")
+
+
+def coerce_numbers(arguments: dict[str, Any], schema: dict[str, Any]) -> dict[str, Any]:
+    """
+    Numeric strings ("5", "-0.02") as numbers, for properties the tool's
+    schema types as integer or number (nested objects too, such as params).
+    Small models often quote numbers; the service's models are strict and
+    would reject them. A string for an integer becomes an int only if it is
+    integral ("60.0" -> 60, "60.5" stays a string and fails validation).
+    Anything else is left for validation to judge.
+    """
+    properties = schema.get("properties", {})
+    out = dict(arguments)
+    for key, value in arguments.items():
+        spec = properties.get(key)
+        if spec is None:
+            continue
+        kind = spec.get("type")
+        if kind == "object" and isinstance(value, dict):
+            out[key] = coerce_numbers(value, spec)
+        elif kind in ("integer", "number") and isinstance(value, str) \
+                and _NUMERIC.fullmatch(value):
+            number = float(value)
+            if kind == "number":
+                out[key] = number
+            elif number.is_integer():
+                out[key] = int(number)
+    return out
+
+
+# What coerce_numbers reads: the tool schemas, with params' per-parameter
+# types filled in (the schema the model sees describes them in text only).
+COERCION_SCHEMAS: dict[str, dict[str, Any]] = {
+    name: spec["parameters"] for name, spec in TOOL_SPECS.items()}
+COERCION_SCHEMAS["run_backtest"] = {
+    **TOOL_SPECS["run_backtest"]["parameters"],
+    "properties": {**TOOL_SPECS["run_backtest"]["parameters"]["properties"],
+                   "params": {"type": "object", "properties": PARAM_PROPERTIES}}}
+
+
+def _first_sentence(text: str) -> str:
+    head, dot, _ = text.partition(". ")
+    return head + "." if dot else text
 
 
 def _round(value: Any) -> Any:
@@ -174,7 +243,7 @@ class Toolbox:
             handler = self._handlers.get(name)
             if handler is None:
                 raise ToolError(f"unknown tool {name!r}; available: {sorted(self._handlers)}")
-            return handler(self._arguments(arguments))
+            return handler(coerce_numbers(self._arguments(arguments), COERCION_SCHEMAS[name]))
         except ValidationError as exc:
             message = _validation_message(exc)
         except ApiError as exc:
@@ -212,16 +281,17 @@ class Toolbox:
     def list_strategies(self, arguments: dict[str, Any]) -> ToolOutcome:
         self._no_arguments(arguments)
         body = self.api.get("/strategies")
+        # Name, the description's first sentence and each parameter's
+        # limits: this result is re-sent on every later call, so it is cut to
+        # what choosing a strategy and its params needs (495 tokens before
+        # E1's trim). Omitted params take the service's defaults.
         strategies = []
         for info in body["strategies"]:
             properties = info.get("params_schema", {}).get("properties", {})
             strategies.append({
                 "name": info["name"],
-                "family": info["family"],
-                "learns_from_history": learns_from_history(info["name"]),
-                "description": info["description"],
-                "defaults": info["defaults"],
-                "bounds": {name: [spec.get("minimum"), spec.get("maximum")]
+                "description": _first_sentence(info["description"]),
+                "params": {name: [spec.get("minimum"), spec.get("maximum")]
                            for name, spec in properties.items()},
             })
         names = ", ".join(s["name"] for s in strategies)
@@ -270,7 +340,8 @@ class Toolbox:
             "version": m["version"],
             "target": m["target"],
             "model_type": m["model_type"],
-            "predicts": m["predicts"],
+            # What the model predicts (its target), not a forecast.
+            "target_description": m["predicts"],
             "out_of_sample": {key: _round(m["out_of_sample"][key]) for key in
                               ("accuracy", "n_months", "first_test_decision",
                                "last_test_decision")},
@@ -281,9 +352,11 @@ class Toolbox:
         if not models:
             return ToolOutcome(result={"models": [], "note": "No model is registered."},
                                summary="0 models")
+        note = ("target_description says what each model predicts; it is not a forecast. "
+                "For a forecast, call predict.")
         lines = [f"v{m['version']} {m['target']} acc {m['out_of_sample']['accuracy']} vs "
                  f"{m['baseline']['name']} {m['baseline']['accuracy']}" for m in models]
-        return ToolOutcome(result={"models": models},
+        return ToolOutcome(result={"models": models, "note": note},
                            summary=f"{len(models)} models: " + "; ".join(lines))
 
     def predict(self, arguments: dict[str, Any]) -> ToolOutcome:
@@ -292,7 +365,7 @@ class Toolbox:
         result = {
             "model_version": body["model_version"],
             "target": body["target"],
-            "predicts": body["predicts"],
+            "target_description": body["predicts"],
             "as_of": body["as_of"],
             "prediction": body["prediction_name"],
             "probabilities": {p["name"]: _round(p["probability"])

@@ -1,20 +1,23 @@
 {
-  "recorded_at": "2026-11-15",
-  "git_commit": "streamlit-title branch: the one-title fix and test, on top of the E4 merge",
+  "recorded_at": "2026-12-16",
+  "git_commit": "agent-evals branch: 11f8079 (agent fix round) plus the E3 README and CHANGELOG step; no code changes since 11f8079",
   "python": {
-    "command": "QBT_REQUIRE_DB=1 DATABASE_URL=postgresql+psycopg://qbt:qbt@localhost:5432/qbt pytest --cov=src/qbt --cov=src/qbt_service --cov-report=",
-    "collected": 773,
-    "passed": 772,
+    "command": "QBT_REQUIRE_DB=1 DATABASE_URL=postgresql+psycopg://qbt:qbt@localhost:5432/qbt pytest --cov=src/qbt --cov=src/qbt_service --cov=src/qbt_agent --cov-report=",
+    "collected": 972,
+    "passed": 971,
     "skipped": 1,
     "line_coverage_percent": {
-      "total": 94,
+      "total": 95,
       "src/qbt (engine)": 91,
-      "src/qbt_service (service)": 98
+      "src/qbt_service (service)": 98,
+      "src/qbt_agent (research agent)": 97,
+      "engine + service (as before the agent)": 94
     },
     "statements": {
-      "total": 3616,
+      "total": 4819,
       "src/qbt": 2058,
-      "src/qbt_service": 1558
+      "src/qbt_service": 1558,
+      "src/qbt_agent": 1203
     }
   },
   "web": {
@@ -34,6 +37,7 @@
     "playwright_e2e": {
       "command": "npm run test:e2e",
       "passed": 4
-    }
+    },
+    "note": "Web counts recorded 2026-11-15 (commit 6a1daba); no commit has touched web/ since, so not rerun."
   }
 }

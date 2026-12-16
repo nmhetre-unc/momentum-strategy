@@ -1,0 +1,4350 @@
+{
+  "description": "E1 latency: the research agent (qbt_agent) on five fixed questions, measured by scripts/agent_latency.py against local Ollama (qwen3:4b-instruct-2507-q4_K_M, CPU only) and the Compose backtest service. Times in ms; p50 and min/max only (2 runs per question).",
+  "notes": [
+    "Headline is warm vs warm: in both, a throwaway call loaded the model and cached the system prompt + tool schemas before the first question, so the gain is not from the model already being loaded. Cold load (before-cold) is reported apart: Ollama's default keep_alive is 5 minutes, after which a question pays the load (p50 34 s) and re-reads the whole first prompt (p50 67 s). The agent now sends keep_alive 30m.",
+    "Ollama's prompt_eval_count includes the cached prefix; prompt_eval_duration is the time to read the uncached part. Within a run the prefix cache already worked before E1 (each call reads only the new messages, at ~15-25 tokens/s on this CPU), so the lever is the size of what is re-sent: tool schemas 764 -> 498 tokens, the list_strategies result 495 -> 273 tokens. The call after list_strategies read its prompt in 21-27 s before, 12-15 s after.",
+    "Part of the 'single' question's gain is a behaviour change: after the trim the model skipped list_strategies (the question names the strategy), so 2 model calls instead of 3.",
+    "num_ctx: 4096 and 8192 made identical tool calls and passed the same checks (one run each); wall p50 56.0 s vs 54.7 s, within noise. Kept 8192: no speed gain on CPU, and 4096 halves the headroom (largest prompt 2167 tokens). The new context_full stop guards either size.",
+    "Checks: 'predict' fails in every configuration: the model calls list_models and describes the model instead of calling predict. A real agent error, left for E2.",
+    "before-cold compare runs were regraded after the run: the winner check was made case-insensitive ('Momentum'); marked 'regraded' on those runs.",
+    "Generation (eval) time per call did not change (p50 ~10 s): the trims cut prompt reading, not reply length. ~3 tokens/s generation is now the larger fixed cost."
+  ],
+  "prompt_tokens": {
+    "before": {
+      "recorded_at": "2026-12-15T18:46:56+00:00",
+      "git_commit": "2d94f4f",
+      "model": "qwen3:4b-instruct-2507-q4_K_M",
+      "system_and_question_tokens": 301,
+      "tool_schema_tokens": 764,
+      "first_call_prompt_tokens": 1065,
+      "list_strategies_result_tokens": 495,
+      "list_strategies_result_chars": 1709,
+      "tool_schema_chars": 2763
+    },
+    "after": {
+      "recorded_at": "2026-12-15T19:39:08+00:00",
+      "git_commit": "2d94f4f + uncommitted src/qbt_agent changes",
+      "model": "qwen3:4b-instruct-2507-q4_K_M",
+      "system_and_question_tokens": 302,
+      "tool_schema_tokens": 498,
+      "first_call_prompt_tokens": 800,
+      "list_strategies_result_tokens": 273,
+      "list_strategies_result_chars": 902,
+      "tool_schema_chars": 1605
+    }
+  },
+  "configs": {
+    "before-warm": {
+      "recorded_at": "2026-12-15T19:02:41+00:00",
+      "git_commit": "2d94f4f (qbt_agent as committed, from a copy at 2d94f4f)",
+      "model": "qwen3:4b-instruct-2507-q4_K_M",
+      "ollama_version": "0.40.22",
+      "mode": "warm",
+      "num_ctx": 8192,
+      "keep_alive_sent": [
+        null
+      ],
+      "distinct_cacheable_prefixes": 1,
+      "warmup": {
+        "wall_ms": 49480,
+        "prompt_eval_count": 1053,
+        "prompt_eval_ms": 41094,
+        "eval_count": 2,
+        "eval_ms": 135,
+        "load_ms": 8178,
+        "total_ms": 49479,
+        "done_reason": "stop"
+      },
+      "summary": {
+        "wall_ms": {
+          "n": 10,
+          "p50": 82121,
+          "min": 31878,
+          "max": 160737
+        },
+        "wall_ms_by_question": {
+          "lookup": {
+            "n": 2,
+            "p50": 35142,
+            "min": 31878,
+            "max": 38405
+          },
+          "single": {
+            "n": 2,
+            "p50": 82121,
+            "min": 77551,
+            "max": 86691
+          },
+          "compare": {
+            "n": 2,
+            "p50": 140304,
+            "min": 119872,
+            "max": 160737
+          },
+          "predict": {
+            "n": 2,
+            "p50": 40247,
+            "min": 36757,
+            "max": 43737
+          },
+          "multi": {
+            "n": 2,
+            "p50": 132308,
+            "min": 126034,
+            "max": 138583
+          }
+        },
+        "model_calls_per_run": {
+          "n": 10,
+          "p50": 3,
+          "min": 2,
+          "max": 4
+        },
+        "per_call": {
+          "prompt_eval_ms": {
+            "n": 30,
+            "p50": 18448,
+            "min": 1048,
+            "max": 29920
+          },
+          "eval_ms": {
+            "n": 30,
+            "p50": 10084,
+            "min": 2089,
+            "max": 53568
+          },
+          "prompt_eval_count": {
+            "n": 30,
+            "p50": 1589,
+            "min": 1056,
+            "max": 2526
+          },
+          "eval_count": {
+            "n": 30,
+            "p50": 59,
+            "min": 16,
+            "max": 143
+          }
+        },
+        "max_prompt_tokens": 2669,
+        "cold_load_ms": {
+          "n": 0,
+          "p50": null,
+          "min": null,
+          "max": null
+        },
+        "checks_passed": 8,
+        "runs": 10
+      },
+      "runs": [
+        {
+          "question_id": "lookup",
+          "run": 1,
+          "wall_ms": 31878,
+          "stop_reason": "answered",
+          "steps": 2,
+          "tools": [
+            "list_strategies"
+          ],
+          "calls": [
+            {
+              "wall_ms": 3176,
+              "prompt_eval_count": 1056,
+              "prompt_eval_ms": 1061,
+              "eval_count": 17,
+              "eval_ms": 2089,
+              "load_ms": 3,
+              "total_ms": 3174,
+              "done_reason": "stop"
+            },
+            {
+              "wall_ms": 28603,
+              "prompt_eval_count": 1580,
+              "prompt_eval_ms": 21485,
+              "eval_count": 46,
+              "eval_ms": 7093,
+              "load_ms": 2,
+              "total_ms": 28601,
+              "done_reason": "stop"
+            }
+          ],
+          "problems": [],
+          "unsupported_numbers": [],
+          "answer": "The backtest service can run the following strategies: mean_reversion, ml_direction, momentum, and sma_crossover. Each has a description, default parameters, and parameter bounds as specified in the list_strategies output."
+        },
+        {
+          "question_id": "single",
+          "run": 1,
+          "wall_ms": 77551,
+          "stop_reason": "answered",
+          "steps": 3,
+          "tools": [
+            "list_strategies",
+            "run_backtest"
+          ],
+          "calls": [
+            {
+              "wall_ms": 5138,
+              "prompt_eval_count": 1086,
+              "prompt_eval_ms": 2990,
+              "eval_count": 17,
+              "eval_ms": 2126,
+              "load_ms": 2,
+              "total_ms": 5136,
+              "done_reason": "stop"
+            },
+            {
+              "wall_ms": 34547,
+              "prompt_eval_count": 1610,
+              "prompt_eval_ms": 24694,
+              "eval_count": 61,
+              "eval_ms": 9820,
+              "load_ms": 3,
+              "total_ms": 34545,
+              "done_reason": "stop"
+            },
+            {
+              "wall_ms": 36521,
+              "prompt_eval_count": 2045,
+              "prompt_eval_ms": 17479,
+              "eval_count": 104,
+              "eval_ms": 19030,
+              "load_ms": 1,
+              "total_ms": 36520,
+              "done_reason": "stop"
+            }
+          ],
+          "problems": [],
+          "unsupported_numbers": [],
+          "answer": "The max drawdown of the sma_crossover strategy on SPY from 2015-01-01 to 2025-01-01 was -0.3372. This result covers the entire window from 2015-01-01 to 2025-01-01, with a ticker of SPY and a strategy parameter set of short_window=50, long_window=200."
+        },
+        {
+          "question_id": "compare",
+          "run": 1,
+          "wall_ms": 119872,
+          "stop_reason": "answered",
+          "steps": 4,
+          "tools": [
+            "list_strategies",
+            "run_backtest",
+            "run_backtest"
+          ],
+          "calls": [
+            {
+              "wall_ms": 4918,
+              "prompt_eval_count": 1065,
+              "prompt_eval_ms": 1883,
+              "eval_count": 17,
+              "eval_ms": 2384,
+              "load_ms": 7,
+              "total_ms": 4917,
+              "done_reason": "stop"
+            },
+            {
+              "wall_ms": 37873,
+              "prompt_eval_count": 1589,
+              "prompt_eval_ms": 23988,
+              "eval_count": 59,
+              "eval_ms": 13854,
+              "load_ms": 3,
+              "total_ms": 37871,
+              "done_reason": "stop"
+            },
+            {
+              "wall_ms": 27982,
+              "prompt_eval_count": 2023,
+              "prompt_eval_ms": 17970,
+              "eval_count": 59,
+              "eval_ms": 9977,
+              "load_ms": 6,
+              "total_ms": 27979,
+              "done_reason": "stop"
+            },
+            {
+              "wall_ms": 48512,
+              "prompt_eval_count": 2526,
+              "prompt_eval_ms": 20954,
+              "eval_count": 143,
+              "eval_ms": 27538,
+              "load_ms": 1,
+              "total_ms": 48510,
+              "done_reason": "stop"
+            }
+          ],
+          "problems": [],
+          "unsupported_numbers": [],
+          "answer": "The out-of-sample Sharpe for momentum is 0.8309, covering the entire period from 2015-01-01 to 2025-01-01, while ml_direction has an out-of-sample Sharpe of 0.6222, covering the period from 2021-12-30 to 2025-01-01. The ticker is SPY. Momentum's sharpe_out_of_sample basis covers its whole window because it does not learn from history; ml_direction's basis starts after its training period and ends at the window end, as it learns from prior data."
+        },
+        {
+          "question_id": "predict",
+          "run": 1,
+          "wall_ms": 36757,
+          "stop_reason": "answered",
+          "steps": 2,
+          "tools": [
+            "list_models"
+          ],
+          "calls": [
+            {
+              "wall_ms": 4603,
+              "prompt_eval_count": 1064,
+              "prompt_eval_ms": 1471,
+              "eval_count": 16,
+              "eval_ms": 2193,
+              "load_ms": 4,
+              "total_ms": 4601,
+              "done_reason": "stop"
+            },
+            {
+              "wall_ms": 32088,
+              "prompt_eval_count": 1343,
+              "prompt_eval_ms": 11757,
+              "eval_count": 142,
+              "eval_ms": 20293,
+              "load_ms": 3,
+              "total_ms": 32084,
+              "done_reason": "stop"
+            }
+          ],
+          "problems": [
+            "no successful predict call"
+          ],
+          "unsupported_numbers": [],
+          "answer": "The latest registered model (version 1) predicts \"the most common daily `rules` regime over the trading days after as_of up to and including the next month end\". As of the date 2024-11-29, it has been tested for 104 months. Its out-of-sample accuracy is 0.8077, which does not beat the baseline (accuracy: 0.8269). The prediction is based on data up to and including that date. Ticker: Not specified in model details; window: 2016-04-29 to 2024-11-29."
+        },
+        {
+          "question_id": "multi",
+          "run": 1,
+          "wall_ms": 126034,
+          "stop_reason": "answered",
+          "steps": 4,
+          "tools": [
+            "list_strategies",
+            "run_backtest",
+            "run_backtest"
+          ],
+          "calls": [
+            {
+              "wall_ms": 6142,
+              "prompt_eval_count": 1103,
+              "prompt_eval_ms": 4030,
+              "eval_count": 17,
+              "eval_ms": 2090,
+              "load_ms": 3,
+              "total_ms": 6140,
+              "done_reason": "stop"
+            },
+            {
+              "wall_ms": 29652,
+              "prompt_eval_count": 1627,
+              "prompt_eval_ms": 20602,
+              "eval_count": 60,
+              "eval_ms": 9026,
+              "load_ms": 2,
+              "total_ms": 29651,
+              "done_reason": "stop"
+            },
+            {
+              "wall_ms": 42642,
+              "prompt_eval_count": 2070,
+              "prompt_eval_ms": 29920,
+              "eval_count": 61,
+              "eval_ms": 12705,
+              "load_ms": 2,
+              "total_ms": 42638,
+              "done_reason": "stop"
+            },
+            {
+              "wall_ms": 45470,
+              "prompt_eval_count": 2508,
+              "prompt_eval_ms": 19306,
+              "eval_count": 119,
+              "eval_ms": 26135,
+              "load_ms": 6,
+              "total_ms": 45467,
+              "done_reason": "stop"
+            }
+          ],
+          "problems": [],
+          "unsupported_numbers": [],
+          "answer": "The sma_crossover strategy had a lower out-of-sample Sharpe of 0.7796 compared to mean_reversion's 0.9988. The max drawdown for sma_crossover was -0.1934, which is worse than mean_reversion's -0.1612. Both backtests were on SPY from 2010-01-01 to 2020-01-01, with every day considered out of sample due to the strategies not learning from data."
+        },
+        {
+          "question_id": "lookup",
+          "run": 2,
+          "wall_ms": 38405,
+          "stop_reason": "answered",
+          "steps": 2,
+          "tools": [
+            "list_strategies"
+          ],
+          "calls": [
+            {
+              "wall_ms": 5275,
+              "prompt_eval_count": 1056,
+              "prompt_eval_ms": 1048,
+              "eval_count": 17,
+              "eval_ms": 2481,
+              "load_ms": 3,
+              "total_ms": 5272,
+              "done_reason": "stop"
+            },
+            {
+              "wall_ms": 33113,
+              "prompt_eval_count": 1580,
+              "prompt_eval_ms": 25711,
+              "eval_count": 46,
+              "eval_ms": 7369,
+              "load_ms": 3,
+              "total_ms": 33111,
+              "done_reason": "stop"
+            }
+          ],
+          "problems": [],
+          "unsupported_numbers": [],
+          "answer": "The backtest service can run the following strategies: mean_reversion, ml_direction, momentum, and sma_crossover. Each has a description, default parameters, and parameter bounds as specified in the list_strategies output."
+        },
+        {
+          "question_id": "single",
+          "run": 2,
+          "wall_ms": 86691,
+          "stop_reason": "answered",
+          "steps": 3,
+          "tools": [
+            "list_strategies",
+            "run_backtest"
+          ],
+          "calls": [
+            {
+              "wall_ms": 6279,
+              "prompt_eval_count": 1086,
+              "prompt_eval_ms": 3485,
+              "eval_count": 17,
+              "eval_ms": 2768,
+              "load_ms": 4,
+              "total_ms": 6278,
+              "done_reason": "stop"
+            },
+            {
+              "wall_ms": 36994,
+              "prompt_eval_count": 1610,
+              "prompt_eval_ms": 26766,
+              "eval_count": 61,
+              "eval_ms": 10191,
+              "load_ms": 3,
+              "total_ms": 36992,
+              "done_reason": "stop"
+            },
+            {
+              "wall_ms": 43361,
+              "prompt_eval_count": 2045,
+              "prompt_eval_ms": 18155,
+              "eval_count": 104,
+              "eval_ms": 25164,
+              "load_ms": 3,
+              "total_ms": 43359,
+              "done_reason": "stop"
+            }
+          ],
+          "problems": [],
+          "unsupported_numbers": [],
+          "answer": "The max drawdown of the sma_crossover strategy on SPY from 2015-01-01 to 2025-01-01 was -0.3372. This result covers the entire window from 2015-01-01 to 2025-01-01, with a ticker of SPY and a strategy parameter set of short_window=50, long_window=200."
+        },
+        {
+          "question_id": "compare",
+          "run": 2,
+          "wall_ms": 160737,
+          "stop_reason": "answered",
+          "steps": 4,
+          "tools": [
+            "list_strategies",
+            "run_backtest",
+            "run_backtest"
+          ],
+          "calls": [
+            {
+              "wall_ms": 7277,
+              "prompt_eval_count": 1065,
+              "prompt_eval_ms": 2348,
+              "eval_count": 17,
+              "eval_ms": 2870,
+              "load_ms": 4,
+              "total_ms": 7274,
+              "done_reason": "stop"
+            },
+            {
+              "wall_ms": 36351,
+              "prompt_eval_count": 1589,
+              "prompt_eval_ms": 25094,
+              "eval_count": 59,
+              "eval_ms": 11206,
+              "load_ms": 5,
+              "total_ms": 36350,
+              "done_reason": "stop"
+            },
+            {
+              "wall_ms": 35098,
+              "prompt_eval_count": 2023,
+              "prompt_eval_ms": 18742,
+              "eval_count": 59,
+              "eval_ms": 16319,
+              "load_ms": 4,
+              "total_ms": 35095,
+              "done_reason": "stop"
+            },
+            {
+              "wall_ms": 81402,
+              "prompt_eval_count": 2526,
+              "prompt_eval_ms": 27797,
+              "eval_count": 143,
+              "eval_ms": 53568,
+              "load_ms": 1,
+              "total_ms": 81399,
+              "done_reason": "stop"
+            }
+          ],
+          "problems": [],
+          "unsupported_numbers": [],
+          "answer": "The out-of-sample Sharpe for momentum is 0.8309, covering the entire period from 2015-01-01 to 2025-01-01, while ml_direction has an out-of-sample Sharpe of 0.6222, covering the period from 2021-12-30 to 2025-01-01. The ticker is SPY. Momentum's sharpe_out_of_sample basis covers its whole window because it does not learn from history; ml_direction's basis starts after its training period and ends at the window end, as it learns from prior data."
+        },
+        {
+          "question_id": "predict",
+          "run": 2,
+          "wall_ms": 43737,
+          "stop_reason": "answered",
+          "steps": 2,
+          "tools": [
+            "list_models"
+          ],
+          "calls": [
+            {
+              "wall_ms": 5226,
+              "prompt_eval_count": 1064,
+              "prompt_eval_ms": 1769,
+              "eval_count": 16,
+              "eval_ms": 3037,
+              "load_ms": 5,
+              "total_ms": 5223,
+              "done_reason": "stop"
+            },
+            {
+              "wall_ms": 38082,
+              "prompt_eval_count": 1343,
+              "prompt_eval_ms": 13921,
+              "eval_count": 142,
+              "eval_ms": 24113,
+              "load_ms": 2,
+              "total_ms": 38079,
+              "done_reason": "stop"
+            }
+          ],
+          "problems": [
+            "no successful predict call"
+          ],
+          "unsupported_numbers": [],
+          "answer": "The latest registered model (version 1) predicts \"the most common daily `rules` regime over the trading days after as_of up to and including the next month end\". As of the date 2024-11-29, it has been tested for 104 months. Its out-of-sample accuracy is 0.8077, which does not beat the baseline (accuracy: 0.8269). The prediction is based on data up to and including that date. Ticker: Not specified in model details; window: 2016-04-29 to 2024-11-29."
+        },
+        {
+          "question_id": "multi",
+          "run": 2,
+          "wall_ms": 138583,
+          "stop_reason": "answered",
+          "steps": 4,
+          "tools": [
+            "list_strategies",
+            "run_backtest",
+            "run_backtest"
+          ],
+          "calls": [
+            {
+              "wall_ms": 8050,
+              "prompt_eval_count": 1103,
+              "prompt_eval_ms": 4909,
+              "eval_count": 17,
+              "eval_ms": 3106,
+              "load_ms": 4,
+              "total_ms": 8047,
+              "done_reason": "stop"
+            },
+            {
+              "wall_ms": 41776,
+              "prompt_eval_count": 1627,
+              "prompt_eval_ms": 27603,
+              "eval_count": 60,
+              "eval_ms": 14115,
+              "load_ms": 8,
+              "total_ms": 41773,
+              "done_reason": "stop"
+            },
+            {
+              "wall_ms": 39142,
+              "prompt_eval_count": 2070,
+              "prompt_eval_ms": 24131,
+              "eval_count": 61,
+              "eval_ms": 14972,
+              "load_ms": 3,
+              "total_ms": 39140,
+              "done_reason": "stop"
+            },
+            {
+              "wall_ms": 48839,
+              "prompt_eval_count": 2508,
+              "prompt_eval_ms": 23496,
+              "eval_count": 119,
+              "eval_ms": 25319,
+              "load_ms": 1,
+              "total_ms": 48838,
+              "done_reason": "stop"
+            }
+          ],
+          "problems": [],
+          "unsupported_numbers": [],
+          "answer": "The sma_crossover strategy had a lower out-of-sample Sharpe of 0.7796 compared to mean_reversion's 0.9988. The max drawdown for sma_crossover was -0.1934, which is worse than mean_reversion's -0.1612. Both backtests were on SPY from 2010-01-01 to 2020-01-01, with every day considered out of sample due to the strategies not learning from data."
+        }
+      ]
+    },
+    "before-cold": {
+      "recorded_at": "2026-12-15T19:36:27+00:00",
+      "git_commit": "2d94f4f (qbt_agent as committed, from a copy at 2d94f4f)",
+      "model": "qwen3:4b-instruct-2507-q4_K_M",
+      "ollama_version": "0.40.22",
+      "mode": "cold",
+      "num_ctx": 8192,
+      "keep_alive_sent": [
+        null
+      ],
+      "distinct_cacheable_prefixes": 1,
+      "warmup": null,
+      "summary": {
+        "wall_ms": {
+          "n": 10,
+          "p50": 190570,
+          "min": 106472,
+          "max": 314917
+        },
+        "wall_ms_by_question": {
+          "lookup": {
+            "n": 2,
+            "p50": 152636,
+            "min": 137051,
+            "max": 168221
+          },
+          "single": {
+            "n": 2,
+            "p50": 200889,
+            "min": 169521,
+            "max": 232257
+          },
+          "compare": {
+            "n": 2,
+            "p50": 252820,
+            "min": 207589,
+            "max": 298052
+          },
+          "predict": {
+            "n": 2,
+            "p50": 147889,
+            "min": 106472,
+            "max": 189306
+          },
+          "multi": {
+            "n": 2,
+            "p50": 253376,
+            "min": 191835,
+            "max": 314917
+          }
+        },
+        "model_calls_per_run": {
+          "n": 10,
+          "p50": 3,
+          "min": 2,
+          "max": 4
+        },
+        "per_call": {
+          "prompt_eval_ms": {
+            "n": 30,
+            "p50": 31839,
+            "min": 12417,
+            "max": 84985
+          },
+          "eval_ms": {
+            "n": 30,
+            "p50": 13784,
+            "min": 2314,
+            "max": 59454
+          },
+          "prompt_eval_count": {
+            "n": 30,
+            "p50": 1589,
+            "min": 1056,
+            "max": 2526
+          },
+          "eval_count": {
+            "n": 30,
+            "p50": 59,
+            "min": 16,
+            "max": 179
+          }
+        },
+        "max_prompt_tokens": 2654,
+        "cold_load_ms": {
+          "n": 10,
+          "p50": 33592,
+          "min": 4587,
+          "max": 58204
+        },
+        "checks_passed": 8,
+        "runs": 10
+      },
+      "runs": [
+        {
+          "question_id": "lookup",
+          "run": 1,
+          "wall_ms": 168221,
+          "stop_reason": "answered",
+          "steps": 2,
+          "tools": [
+            "list_strategies"
+          ],
+          "calls": [
+            {
+              "wall_ms": 130245,
+              "prompt_eval_count": 1056,
+              "prompt_eval_ms": 68048,
+              "eval_count": 17,
+              "eval_ms": 3214,
+              "load_ms": 58204,
+              "total_ms": 129946,
+              "done_reason": "stop"
+            },
+            {
+              "wall_ms": 37649,
+              "prompt_eval_count": 1580,
+              "prompt_eval_ms": 27824,
+              "eval_count": 46,
+              "eval_ms": 9709,
+              "load_ms": 17,
+              "total_ms": 37640,
+              "done_reason": "stop"
+            }
+          ],
+          "problems": [],
+          "unsupported_numbers": [],
+          "answer": "The backtest service can run the following strategies: mean_reversion, ml_direction, momentum, and sma_crossover. Each has a description, default parameters, and parameter bounds as specified in the list_strategies output."
+        },
+        {
+          "question_id": "single",
+          "run": 1,
+          "wall_ms": 232257,
+          "stop_reason": "answered",
+          "steps": 3,
+          "tools": [
+            "list_strategies",
+            "run_backtest"
+          ],
+          "calls": [
+            {
+              "wall_ms": 124044,
+              "prompt_eval_count": 1086,
+              "prompt_eval_ms": 75432,
+              "eval_count": 17,
+              "eval_ms": 5425,
+              "load_ms": 42267,
+              "total_ms": 123572,
+              "done_reason": "stop"
+            },
+            {
+              "wall_ms": 50216,
+              "prompt_eval_count": 1610,
+              "prompt_eval_ms": 34291,
+              "eval_count": 61,
+              "eval_ms": 15576,
+              "load_ms": 49,
+              "total_ms": 50199,
+              "done_reason": "stop"
+            },
+            {
+              "wall_ms": 56876,
+              "prompt_eval_count": 2045,
+              "prompt_eval_ms": 24807,
+              "eval_count": 102,
+              "eval_ms": 31965,
+              "load_ms": 3,
+              "total_ms": 56873,
+              "done_reason": "stop"
+            }
+          ],
+          "problems": [],
+          "unsupported_numbers": [],
+          "answer": "The max drawdown of the sma_crossover strategy on SPY from 2015-01-01 to 2025-01-01 was -0.3372. This result covers the entire window from 2015-01-01 to 2025-01-01, with a fixed rule that learns nothing from data, making every day out of sample. The ticker is SPY."
+        },
+        {
+          "question_id": "compare",
+          "run": 1,
+          "wall_ms": 298052,
+          "stop_reason": "answered",
+          "steps": 4,
+          "tools": [
+            "list_strategies",
+            "run_backtest",
+            "run_backtest"
+          ],
+          "calls": [
+            {
+              "wall_ms": 109202,
+              "prompt_eval_count": 1065,
+              "prompt_eval_ms": 68606,
+              "eval_count": 17,
+              "eval_ms": 2967,
+              "load_ms": 37107,
+              "total_ms": 109110,
+              "done_reason": "stop"
+            },
+            {
+              "wall_ms": 55419,
+              "prompt_eval_count": 1589,
+              "prompt_eval_ms": 37779,
+              "eval_count": 59,
+              "eval_ms": 17496,
+              "load_ms": 12,
+              "total_ms": 55388,
+              "done_reason": "stop"
+            },
+            {
+              "wall_ms": 39776,
+              "prompt_eval_count": 2023,
+              "prompt_eval_ms": 25376,
+              "eval_count": 59,
+              "eval_ms": 14344,
+              "load_ms": 6,
+              "total_ms": 39773,
+              "done_reason": "stop"
+            },
+            {
+              "wall_ms": 92276,
+              "prompt_eval_count": 2526,
+              "prompt_eval_ms": 32776,
+              "eval_count": 128,
+              "eval_ms": 59454,
+              "load_ms": 3,
+              "total_ms": 92267,
+              "done_reason": "stop"
+            }
+          ],
+          "problems": [],
+          "unsupported_numbers": [],
+          "answer": "Momentum has an out-of-sample Sharpe of 0.8309 from 2015-01-01 to 2025-01-01, while ml_direction has an out-of-sample Sharpe of 0.6222 from 2021-12-30 to 2025-01-01. The ticker is SPY. Momentum's full window sharpe (0.8309) covers the entire period, while ml_direction's out-of-sample basis starts at its training end and extends forward.",
+          "regraded": "winner check made case-insensitive after the run ('Momentum' counted)"
+        },
+        {
+          "question_id": "predict",
+          "run": 1,
+          "wall_ms": 189306,
+          "stop_reason": "answered",
+          "steps": 2,
+          "tools": [
+            "list_models"
+          ],
+          "calls": [
+            {
+              "wall_ms": 126583,
+              "prompt_eval_count": 1064,
+              "prompt_eval_ms": 70595,
+              "eval_count": 16,
+              "eval_ms": 3574,
+              "load_ms": 51745,
+              "total_ms": 126279,
+              "done_reason": "stop"
+            },
+            {
+              "wall_ms": 61943,
+              "prompt_eval_count": 1343,
+              "prompt_eval_ms": 19137,
+              "eval_count": 179,
+              "eval_ms": 42723,
+              "load_ms": 13,
+              "total_ms": 61935,
+              "done_reason": "stop"
+            }
+          ],
+          "problems": [
+            "no successful predict call"
+          ],
+          "unsupported_numbers": [],
+          "answer": "The latest registered model (version 1) predicts \"the most common daily `rules` regime over the trading days after as_of up to and including the next month end\". As of the date 2024-11-29, it has been tested for 104 months from 2016-04-29 to 2024-11-29. Its out-of-sample accuracy is 0.8077, which does not beat the baseline (accuracy: 0.8269). The prediction is for next month after this date. Ticker: Not specified in query; model predictions are regime-based and do not depend on a ticker. Window: 2016-04-29 to 2024-11-29 (inclusive of end)."
+        },
+        {
+          "question_id": "multi",
+          "run": 1,
+          "wall_ms": 314917,
+          "stop_reason": "answered",
+          "steps": 4,
+          "tools": [
+            "list_strategies",
+            "run_backtest",
+            "run_backtest"
+          ],
+          "calls": [
+            {
+              "wall_ms": 135465,
+              "prompt_eval_count": 1103,
+              "prompt_eval_ms": 84985,
+              "eval_count": 17,
+              "eval_ms": 4401,
+              "load_ms": 45844,
+              "total_ms": 135349,
+              "done_reason": "stop"
+            },
+            {
+              "wall_ms": 66096,
+              "prompt_eval_count": 1627,
+              "prompt_eval_ms": 45925,
+              "eval_count": 60,
+              "eval_ms": 20026,
+              "load_ms": 11,
+              "total_ms": 66076,
+              "done_reason": "stop"
+            },
+            {
+              "wall_ms": 47997,
+              "prompt_eval_count": 2070,
+              "prompt_eval_ms": 32188,
+              "eval_count": 61,
+              "eval_ms": 15743,
+              "load_ms": 7,
+              "total_ms": 47992,
+              "done_reason": "stop"
+            },
+            {
+              "wall_ms": 64579,
+              "prompt_eval_count": 2508,
+              "prompt_eval_ms": 25148,
+              "eval_count": 144,
+              "eval_ms": 39371,
+              "load_ms": 6,
+              "total_ms": 64562,
+              "done_reason": "stop"
+            }
+          ],
+          "problems": [],
+          "unsupported_numbers": [],
+          "answer": "The mean_reversion strategy had a higher out-of-sample Sharpe of 0.9988 compared to sma_crossover's 0.7796 on SPY from 2010-01-01 to 2020-01-01. The max drawdown for mean_reversion was -0.1612, while that of sma_crossover was -0.1934. Both strategies' out-of-sample Sharpe values are based on the entire window from 2010-01-01 to 2020-01-01 because they do not learn from history."
+        },
+        {
+          "question_id": "lookup",
+          "run": 2,
+          "wall_ms": 137051,
+          "stop_reason": "answered",
+          "steps": 2,
+          "tools": [
+            "list_strategies"
+          ],
+          "calls": [
+            {
+              "wall_ms": 99466,
+              "prompt_eval_count": 1056,
+              "prompt_eval_ms": 65348,
+              "eval_count": 17,
+              "eval_ms": 3674,
+              "load_ms": 30076,
+              "total_ms": 99264,
+              "done_reason": "stop"
+            },
+            {
+              "wall_ms": 37358,
+              "prompt_eval_count": 1580,
+              "prompt_eval_ms": 27020,
+              "eval_count": 46,
+              "eval_ms": 10212,
+              "load_ms": 9,
+              "total_ms": 37352,
+              "done_reason": "stop"
+            }
+          ],
+          "problems": [],
+          "unsupported_numbers": [],
+          "answer": "The backtest service can run the following strategies: mean_reversion, ml_direction, momentum, and sma_crossover. Each has a description, default parameters, and parameter bounds as specified in the list_strategies output."
+        },
+        {
+          "question_id": "single",
+          "run": 2,
+          "wall_ms": 169521,
+          "stop_reason": "answered",
+          "steps": 3,
+          "tools": [
+            "list_strategies",
+            "run_backtest"
+          ],
+          "calls": [
+            {
+              "wall_ms": 83452,
+              "prompt_eval_count": 1086,
+              "prompt_eval_ms": 57734,
+              "eval_count": 17,
+              "eval_ms": 3075,
+              "load_ms": 22596,
+              "total_ms": 83435,
+              "done_reason": "stop"
+            },
+            {
+              "wall_ms": 41085,
+              "prompt_eval_count": 1610,
+              "prompt_eval_ms": 27823,
+              "eval_count": 61,
+              "eval_ms": 13223,
+              "load_ms": 4,
+              "total_ms": 41083,
+              "done_reason": "stop"
+            },
+            {
+              "wall_ms": 44640,
+              "prompt_eval_count": 2045,
+              "prompt_eval_ms": 21134,
+              "eval_count": 102,
+              "eval_ms": 23470,
+              "load_ms": 4,
+              "total_ms": 44637,
+              "done_reason": "stop"
+            }
+          ],
+          "problems": [],
+          "unsupported_numbers": [],
+          "answer": "The max drawdown of the sma_crossover strategy on SPY from 2015-01-01 to 2025-01-01 was -0.3372. This result covers the entire window from 2015-01-01 to 2025-01-01, with a fixed rule that learns nothing from data, making every day out of sample. The ticker is SPY."
+        },
+        {
+          "question_id": "compare",
+          "run": 2,
+          "wall_ms": 207589,
+          "stop_reason": "answered",
+          "steps": 4,
+          "tools": [
+            "list_strategies",
+            "run_backtest",
+            "run_backtest"
+          ],
+          "calls": [
+            {
+              "wall_ms": 64532,
+              "prompt_eval_count": 1065,
+              "prompt_eval_ms": 54149,
+              "eval_count": 17,
+              "eval_ms": 3222,
+              "load_ms": 7127,
+              "total_ms": 64529,
+              "done_reason": "stop"
+            },
+            {
+              "wall_ms": 47743,
+              "prompt_eval_count": 1589,
+              "prompt_eval_ms": 31490,
+              "eval_count": 59,
+              "eval_ms": 16212,
+              "load_ms": 4,
+              "total_ms": 47740,
+              "done_reason": "stop"
+            },
+            {
+              "wall_ms": 33096,
+              "prompt_eval_count": 2023,
+              "prompt_eval_ms": 20032,
+              "eval_count": 59,
+              "eval_ms": 13033,
+              "load_ms": 3,
+              "total_ms": 33094,
+              "done_reason": "stop"
+            },
+            {
+              "wall_ms": 61362,
+              "prompt_eval_count": 2526,
+              "prompt_eval_ms": 27649,
+              "eval_count": 128,
+              "eval_ms": 33680,
+              "load_ms": 3,
+              "total_ms": 61355,
+              "done_reason": "stop"
+            }
+          ],
+          "problems": [],
+          "unsupported_numbers": [],
+          "answer": "Momentum has an out-of-sample Sharpe of 0.8309 from 2015-01-01 to 2025-01-01, while ml_direction has an out-of-sample Sharpe of 0.6222 from 2021-12-30 to 2025-01-01. The ticker is SPY. Momentum's full window sharpe (0.8309) covers the entire period, while ml_direction's out-of-sample basis starts at its training end and extends forward.",
+          "regraded": "winner check made case-insensitive after the run ('Momentum' counted)"
+        },
+        {
+          "question_id": "predict",
+          "run": 2,
+          "wall_ms": 106472,
+          "stop_reason": "answered",
+          "steps": 2,
+          "tools": [
+            "list_models"
+          ],
+          "calls": [
+            {
+              "wall_ms": 59475,
+              "prompt_eval_count": 1064,
+              "prompt_eval_ms": 46985,
+              "eval_count": 16,
+              "eval_ms": 2314,
+              "load_ms": 10146,
+              "total_ms": 59474,
+              "done_reason": "stop"
+            },
+            {
+              "wall_ms": 46932,
+              "prompt_eval_count": 1343,
+              "prompt_eval_ms": 12417,
+              "eval_count": 179,
+              "eval_ms": 34480,
+              "load_ms": 3,
+              "total_ms": 46929,
+              "done_reason": "stop"
+            }
+          ],
+          "problems": [
+            "no successful predict call"
+          ],
+          "unsupported_numbers": [],
+          "answer": "The latest registered model (version 1) predicts \"the most common daily `rules` regime over the trading days after as_of up to and including the next month end\". As of the date 2024-11-29, it has been tested for 104 months from 2016-04-29 to 2024-11-29. Its out-of-sample accuracy is 0.8077, which does not beat the baseline (accuracy: 0.8269). The prediction is for next month after this date. Ticker: Not specified in query; model predictions are regime-based and do not depend on a ticker. Window: 2016-04-29 to 2024-11-29 (inclusive of end)."
+        },
+        {
+          "question_id": "multi",
+          "run": 2,
+          "wall_ms": 191835,
+          "stop_reason": "answered",
+          "steps": 4,
+          "tools": [
+            "list_strategies",
+            "run_backtest",
+            "run_backtest"
+          ],
+          "calls": [
+            {
+              "wall_ms": 60048,
+              "prompt_eval_count": 1103,
+              "prompt_eval_ms": 52249,
+              "eval_count": 17,
+              "eval_ms": 3191,
+              "load_ms": 4587,
+              "total_ms": 60046,
+              "done_reason": "stop"
+            },
+            {
+              "wall_ms": 36237,
+              "prompt_eval_count": 1627,
+              "prompt_eval_ms": 26146,
+              "eval_count": 60,
+              "eval_ms": 10050,
+              "load_ms": 3,
+              "total_ms": 36236,
+              "done_reason": "stop"
+            },
+            {
+              "wall_ms": 33115,
+              "prompt_eval_count": 2070,
+              "prompt_eval_ms": 18632,
+              "eval_count": 61,
+              "eval_ms": 14452,
+              "load_ms": 3,
+              "total_ms": 33111,
+              "done_reason": "stop"
+            },
+            {
+              "wall_ms": 62233,
+              "prompt_eval_count": 2508,
+              "prompt_eval_ms": 23090,
+              "eval_count": 144,
+              "eval_ms": 39096,
+              "load_ms": 7,
+              "total_ms": 62231,
+              "done_reason": "stop"
+            }
+          ],
+          "problems": [],
+          "unsupported_numbers": [],
+          "answer": "The mean_reversion strategy had a higher out-of-sample Sharpe of 0.9988 compared to sma_crossover's 0.7796 on SPY from 2010-01-01 to 2020-01-01. The max drawdown for mean_reversion was -0.1612, while that of sma_crossover was -0.1934. Both strategies' out-of-sample Sharpe values are based on the entire window from 2010-01-01 to 2020-01-01 because they do not learn from history."
+        }
+      ]
+    },
+    "ctx-4096": {
+      "recorded_at": "2026-12-15T19:46:00+00:00",
+      "git_commit": "2d94f4f + uncommitted src/qbt_agent changes",
+      "model": "qwen3:4b-instruct-2507-q4_K_M",
+      "ollama_version": "0.40.22",
+      "mode": "warm",
+      "num_ctx": 4096,
+      "keep_alive_sent": [
+        "30m"
+      ],
+      "distinct_cacheable_prefixes": 1,
+      "warmup": {
+        "wall_ms": 38234,
+        "prompt_eval_count": 788,
+        "prompt_eval_ms": 31501,
+        "eval_count": 2,
+        "eval_ms": 118,
+        "load_ms": 6594,
+        "total_ms": 38232,
+        "done_reason": "stop"
+      },
+      "summary": {
+        "wall_ms": {
+          "n": 5,
+          "p50": 55955,
+          "min": 21504,
+          "max": 127508
+        },
+        "wall_ms_by_question": {
+          "lookup": {
+            "n": 1,
+            "p50": 21504,
+            "min": 21504,
+            "max": 21504
+          },
+          "single": {
+            "n": 1,
+            "p50": 55955,
+            "min": 55955,
+            "max": 55955
+          },
+          "compare": {
+            "n": 1,
+            "p50": 116505,
+            "min": 116505,
+            "max": 116505
+          },
+          "predict": {
+            "n": 1,
+            "p50": 43084,
+            "min": 43084,
+            "max": 43084
+          },
+          "multi": {
+            "n": 1,
+            "p50": 127508,
+            "min": 127508,
+            "max": 127508
+          }
+        },
+        "model_calls_per_run": {
+          "n": 5,
+          "p50": 2,
+          "min": 2,
+          "max": 4
+        },
+        "per_call": {
+          "prompt_eval_ms": {
+            "n": 14,
+            "p50": 13340,
+            "min": 972,
+            "max": 30361
+          },
+          "eval_ms": {
+            "n": 14,
+            "p50": 9742,
+            "min": 2072,
+            "max": 41932
+          },
+          "prompt_eval_count": {
+            "n": 14,
+            "p50": 1096,
+            "min": 791,
+            "max": 2037
+          },
+          "eval_count": {
+            "n": 14,
+            "p50": 60,
+            "min": 16,
+            "max": 148
+          }
+        },
+        "max_prompt_tokens": 2167,
+        "cold_load_ms": {
+          "n": 0,
+          "p50": null,
+          "min": null,
+          "max": null
+        },
+        "checks_passed": 4,
+        "runs": 5
+      },
+      "runs": [
+        {
+          "question_id": "lookup",
+          "run": 1,
+          "wall_ms": 21504,
+          "stop_reason": "answered",
+          "steps": 2,
+          "tools": [
+            "list_strategies"
+          ],
+          "calls": [
+            {
+              "wall_ms": 3064,
+              "prompt_eval_count": 791,
+              "prompt_eval_ms": 972,
+              "eval_count": 17,
+              "eval_ms": 2072,
+              "load_ms": 5,
+              "total_ms": 3063,
+              "done_reason": "stop"
+            },
+            {
+              "wall_ms": 18404,
+              "prompt_eval_count": 1091,
+              "prompt_eval_ms": 12936,
+              "eval_count": 33,
+              "eval_ms": 5445,
+              "load_ms": 2,
+              "total_ms": 18402,
+              "done_reason": "stop"
+            }
+          ],
+          "problems": [],
+          "unsupported_numbers": [],
+          "answer": "The backtest service can run the following strategies: mean_reversion, ml_direction, momentum, and sma_crossover. Each has defined parameters for customization.",
+          "tool_results": [
+            [
+              "list_strategies",
+              {},
+              {
+                "strategies": [
+                  {
+                    "name": "mean_reversion",
+                    "description": "RSI-based: buys when RSI falls below the oversold line, exits when it rises above overbought, and holds in between.",
+                    "params": {
+                      "period": [
+                        5,
+                        30
+                      ],
+                      "oversold": [
+                        10,
+                        40
+                      ],
+                      "overbought": [
+                        60,
+                        90
+                      ]
+                    }
+                  },
+                  {
+                    "name": "ml_direction",
+                    "description": "Trains a classifier (logistic regression or random forest) on lagged returns, moving-average ratios, RSI, volatility and volume to predict whether tomorrow closes higher, then goes long on every predicted up day.",
+                    "params": {
+                      "train_frac": [
+                        0.5,
+                        0.9
+                      ]
+                    }
+                  },
+                  {
+                    "name": "momentum",
+                    "description": "Goes long when the trailing N-day return is above a threshold.",
+                    "params": {
+                      "lookback": [
+                        5,
+                        60
+                      ],
+                      "threshold": [
+                        -0.05,
+                        0.05
+                      ]
+                    }
+                  },
+                  {
+                    "name": "sma_crossover",
+                    "description": "Goes long when the short moving average is above the long one, flat otherwise.",
+                    "params": {
+                      "short_window": [
+                        5,
+                        100
+                      ],
+                      "long_window": [
+                        50,
+                        300
+                      ]
+                    }
+                  }
+                ]
+              }
+            ]
+          ]
+        },
+        {
+          "question_id": "single",
+          "run": 1,
+          "wall_ms": 55955,
+          "stop_reason": "answered",
+          "steps": 2,
+          "tools": [
+            "run_backtest"
+          ],
+          "calls": [
+            {
+              "wall_ms": 13604,
+              "prompt_eval_count": 821,
+              "prompt_eval_ms": 3159,
+              "eval_count": 61,
+              "eval_ms": 10419,
+              "load_ms": 5,
+              "total_ms": 13602,
+              "done_reason": "stop"
+            },
+            {
+              "wall_ms": 42287,
+              "prompt_eval_count": 1256,
+              "prompt_eval_ms": 18159,
+              "eval_count": 93,
+              "eval_ms": 24102,
+              "load_ms": 2,
+              "total_ms": 42286,
+              "done_reason": "stop"
+            }
+          ],
+          "problems": [],
+          "unsupported_numbers": [],
+          "answer": "The max drawdown of the sma_crossover strategy on SPY from 2015-01-01 to 2025-01-01 was -0.3372. This result covers the entire window from 2015-01-01 to 2025-01-01, inclusive of all days in that period. The ticker is SPY.",
+          "tool_results": [
+            [
+              "run_backtest",
+              {
+                "strategy": "sma_crossover",
+                "ticker": "SPY",
+                "start": "2015-01-01",
+                "end": "2025-01-01"
+              },
+              {
+                "job_id": "b0595ce9-ed1e-4af8-b595-50a24db66095",
+                "status": "succeeded",
+                "strategy": "sma_crossover",
+                "strategy_version": 1,
+                "ticker": "SPY",
+                "start": "2015-01-01",
+                "end_exclusive": "2025-01-01",
+                "params": {
+                  "long_window": 200,
+                  "short_window": 50
+                },
+                "cost_bps": 5.0,
+                "sharpe_full_window": 0.6874,
+                "sharpe_ci_full_window": [
+                  0.1803,
+                  1.3295
+                ],
+                "sharpe_out_of_sample": 0.6874,
+                "out_of_sample_from": "2015-01-01",
+                "sharpe_out_of_sample_basis": "Same as sharpe_full_window: this strategy is a fixed rule that learns nothing from the data, so every day of the window is out of sample.",
+                "cagr": 0.0905,
+                "total_return": 1.3752,
+                "annualized_volatility": 0.1405,
+                "max_drawdown": -0.3372,
+                "sortino_ratio": 0.6692,
+                "num_trades": 9.0,
+                "exposure": 0.7397,
+                "turnover": 0.9014,
+                "win_rate": 0.5591,
+                "n_days": 2516
+              }
+            ]
+          ]
+        },
+        {
+          "question_id": "compare",
+          "run": 1,
+          "wall_ms": 116505,
+          "stop_reason": "answered",
+          "steps": 4,
+          "tools": [
+            "list_strategies",
+            "run_backtest",
+            "run_backtest"
+          ],
+          "calls": [
+            {
+              "wall_ms": 4395,
+              "prompt_eval_count": 800,
+              "prompt_eval_ms": 1819,
+              "eval_count": 17,
+              "eval_ms": 2544,
+              "load_ms": 3,
+              "total_ms": 4393,
+              "done_reason": "stop"
+            },
+            {
+              "wall_ms": 23836,
+              "prompt_eval_count": 1100,
+              "prompt_eval_ms": 13785,
+              "eval_count": 59,
+              "eval_ms": 10015,
+              "load_ms": 3,
+              "total_ms": 23834,
+              "done_reason": "stop"
+            },
+            {
+              "wall_ms": 25869,
+              "prompt_eval_count": 1534,
+              "prompt_eval_ms": 16369,
+              "eval_count": 59,
+              "eval_ms": 9469,
+              "load_ms": 3,
+              "total_ms": 25867,
+              "done_reason": "stop"
+            },
+            {
+              "wall_ms": 61607,
+              "prompt_eval_count": 2037,
+              "prompt_eval_ms": 30361,
+              "eval_count": 127,
+              "eval_ms": 31232,
+              "load_ms": 1,
+              "total_ms": 61605,
+              "done_reason": "stop"
+            }
+          ],
+          "problems": [],
+          "unsupported_numbers": [],
+          "answer": "The out-of-sample Sharpe for momentum is 0.8309, covering the entire period from 2015-01-01 to 2025-01-01. For ml_direction, the out-of-sample Sharpe is 0.6222, covering the period from 2021-12-30 to 2025-01-01. Both backtests used SPY as the ticker with a cost of 5 bps. The momentum strategy has a higher out-of-sample Sharpe than ml_direction.",
+          "tool_results": [
+            [
+              "list_strategies",
+              {},
+              {
+                "strategies": [
+                  {
+                    "name": "mean_reversion",
+                    "description": "RSI-based: buys when RSI falls below the oversold line, exits when it rises above overbought, and holds in between.",
+                    "params": {
+                      "period": [
+                        5,
+                        30
+                      ],
+                      "oversold": [
+                        10,
+                        40
+                      ],
+                      "overbought": [
+                        60,
+                        90
+                      ]
+                    }
+                  },
+                  {
+                    "name": "ml_direction",
+                    "description": "Trains a classifier (logistic regression or random forest) on lagged returns, moving-average ratios, RSI, volatility and volume to predict whether tomorrow closes higher, then goes long on every predicted up day.",
+                    "params": {
+                      "train_frac": [
+                        0.5,
+                        0.9
+                      ]
+                    }
+                  },
+                  {
+                    "name": "momentum",
+                    "description": "Goes long when the trailing N-day return is above a threshold.",
+                    "params": {
+                      "lookback": [
+                        5,
+                        60
+                      ],
+                      "threshold": [
+                        -0.05,
+                        0.05
+                      ]
+                    }
+                  },
+                  {
+                    "name": "sma_crossover",
+                    "description": "Goes long when the short moving average is above the long one, flat otherwise.",
+                    "params": {
+                      "short_window": [
+                        5,
+                        100
+                      ],
+                      "long_window": [
+                        50,
+                        300
+                      ]
+                    }
+                  }
+                ]
+              }
+            ],
+            [
+              "run_backtest",
+              {
+                "strategy": "momentum",
+                "ticker": "SPY",
+                "start": "2015-01-01",
+                "end": "2025-01-01"
+              },
+              {
+                "job_id": "fe7c940b-5642-45e3-b995-04f3802bfe8d",
+                "status": "succeeded",
+                "strategy": "momentum",
+                "strategy_version": 1,
+                "ticker": "SPY",
+                "start": "2015-01-01",
+                "end_exclusive": "2025-01-01",
+                "params": {
+                  "lookback": 20,
+                  "threshold": 0.0
+                },
+                "cost_bps": 5.0,
+                "sharpe_full_window": 0.8309,
+                "sharpe_ci_full_window": [
+                  0.3574,
+                  1.326
+                ],
+                "sharpe_out_of_sample": 0.8309,
+                "out_of_sample_from": "2015-01-01",
+                "sharpe_out_of_sample_basis": "Same as sharpe_full_window: this strategy is a fixed rule that learns nothing from the data, so every day of the window is out of sample.",
+                "cagr": 0.0854,
+                "total_return": 1.2656,
+                "annualized_volatility": 0.1053,
+                "max_drawdown": -0.142,
+                "sortino_ratio": 0.8798,
+                "num_trades": 210.0,
+                "exposure": 0.6832,
+                "turnover": 21.0334,
+                "win_rate": 0.5209,
+                "n_days": 2516
+              }
+            ],
+            [
+              "run_backtest",
+              {
+                "strategy": "ml_direction",
+                "ticker": "SPY",
+                "start": "2015-01-01",
+                "end": "2025-01-01"
+              },
+              {
+                "job_id": "3d09b954-9273-469b-8efd-8a1dfd478679",
+                "status": "succeeded",
+                "strategy": "ml_direction",
+                "strategy_version": 2,
+                "ticker": "SPY",
+                "start": "2015-01-01",
+                "end_exclusive": "2025-01-01",
+                "params": {
+                  "train_frac": 0.7
+                },
+                "cost_bps": 5.0,
+                "sharpe_full_window": 0.3408,
+                "sharpe_ci_full_window": [
+                  -0.1131,
+                  0.839
+                ],
+                "sharpe_out_of_sample": 0.6222,
+                "out_of_sample_from": "2021-12-30",
+                "sharpe_out_of_sample_basis": "From 2021-12-30, this strategy's first out-of-sample day, to the end of the window. It learns from the 1761 trading days before 2021-12-30 and holds no position on them, so sharpe_full_window understates it; compare sharpe_out_of_sample. A rule strategy's sharpe_out_of_sample covers its whole window, so the two cover different periods; say so when comparing. The confidence interval covers the full window only.",
+                "cagr": 0.0271,
+                "total_return": 0.3054,
+                "annualized_volatility": 0.0903,
+                "max_drawdown": -0.2017,
+                "sortino_ratio": 0.2687,
+                "num_trades": 93.0,
+                "exposure": 0.2806,
+                "turnover": 9.3148,
+                "win_rate": 0.496,
+                "n_days": 2516
+              }
+            ]
+          ]
+        },
+        {
+          "question_id": "predict",
+          "run": 1,
+          "wall_ms": 43084,
+          "stop_reason": "answered",
+          "steps": 2,
+          "tools": [
+            "list_models"
+          ],
+          "calls": [
+            {
+              "wall_ms": 5774,
+              "prompt_eval_count": 799,
+              "prompt_eval_ms": 1815,
+              "eval_count": 16,
+              "eval_ms": 3056,
+              "load_ms": 4,
+              "total_ms": 5773,
+              "done_reason": "stop"
+            },
+            {
+              "wall_ms": 37167,
+              "prompt_eval_count": 1078,
+              "prompt_eval_ms": 13745,
+              "eval_count": 142,
+              "eval_ms": 23375,
+              "load_ms": 7,
+              "total_ms": 37165,
+              "done_reason": "stop"
+            }
+          ],
+          "problems": [
+            "no successful predict call"
+          ],
+          "unsupported_numbers": [],
+          "answer": "The latest registered model predicts \"the most common daily `rules` regime over the trading days after as_of up to and including the next month end\". As of the date 2024-11-29, it has been tested for a period of 104 months from 2016-04-29 to 2024-11-29. The model's accuracy is 80.77%, which does not exceed the baseline (82.69%) and thus is not considered an improvement over it. This prediction is based on historical data up to that date, with no specific next-month forecast provided in detail.",
+          "tool_results": [
+            [
+              "list_models",
+              {},
+              {
+                "models": [
+                  {
+                    "version": 1,
+                    "target": "regime",
+                    "model_type": "lightgbm",
+                    "predicts": "the most common daily `rules` regime over the trading days after as_of up to and including the next month end",
+                    "out_of_sample": {
+                      "accuracy": 0.8077,
+                      "n_months": 104,
+                      "first_test_decision": "2016-04-29",
+                      "last_test_decision": "2024-11-29"
+                    },
+                    "baseline": {
+                      "name": "rules_regime_lookup",
+                      "accuracy": 0.8269,
+                      "difference": -0.0192,
+                      "beats": false
+                    },
+                    "summary": "Out of sample (104 months, 2016-04-29 to 2024-11-29) this model was right 80.8% of the time; its baseline, rules_regime_lookup, was right 82.7% on the same months. It did not beat that baseline: treat its predictions as an engineering demonstration, not as a forecast better than the baseline."
+                  }
+                ]
+              }
+            ]
+          ]
+        },
+        {
+          "question_id": "multi",
+          "run": 1,
+          "wall_ms": 127508,
+          "stop_reason": "answered",
+          "steps": 4,
+          "tools": [
+            "list_strategies",
+            "run_backtest",
+            "run_backtest"
+          ],
+          "calls": [
+            {
+              "wall_ms": 6855,
+              "prompt_eval_count": 838,
+              "prompt_eval_ms": 4289,
+              "eval_count": 17,
+              "eval_ms": 2542,
+              "load_ms": 4,
+              "total_ms": 6854,
+              "done_reason": "stop"
+            },
+            {
+              "wall_ms": 21086,
+              "prompt_eval_count": 1138,
+              "prompt_eval_ms": 12506,
+              "eval_count": 60,
+              "eval_ms": 8537,
+              "load_ms": 3,
+              "total_ms": 21084,
+              "done_reason": "stop"
+            },
+            {
+              "wall_ms": 35008,
+              "prompt_eval_count": 1581,
+              "prompt_eval_ms": 22382,
+              "eval_count": 61,
+              "eval_ms": 12604,
+              "load_ms": 3,
+              "total_ms": 35007,
+              "done_reason": "stop"
+            },
+            {
+              "wall_ms": 64484,
+              "prompt_eval_count": 2019,
+              "prompt_eval_ms": 22516,
+              "eval_count": 148,
+              "eval_ms": 41932,
+              "load_ms": 4,
+              "total_ms": 64482,
+              "done_reason": "stop"
+            }
+          ],
+          "problems": [],
+          "unsupported_numbers": [],
+          "answer": "mean_reversion had a higher out-of-sample Sharpe of 0.9988 compared to sma_crossover's 0.7796 on SPY from 2010-01-01 to 2020-01-01. The max drawdown for mean_reversion was -0.1612, while sma_crossover had a max drawdown of -0.1934. Both strategies' out-of-sample Sharpe values are based on the entire window from 2010-01-01 to 2020-01-01 because they use fixed rules with no learning from data.",
+          "tool_results": [
+            [
+              "list_strategies",
+              {},
+              {
+                "strategies": [
+                  {
+                    "name": "mean_reversion",
+                    "description": "RSI-based: buys when RSI falls below the oversold line, exits when it rises above overbought, and holds in between.",
+                    "params": {
+                      "period": [
+                        5,
+                        30
+                      ],
+                      "oversold": [
+                        10,
+                        40
+                      ],
+                      "overbought": [
+                        60,
+                        90
+                      ]
+                    }
+                  },
+                  {
+                    "name": "ml_direction",
+                    "description": "Trains a classifier (logistic regression or random forest) on lagged returns, moving-average ratios, RSI, volatility and volume to predict whether tomorrow closes higher, then goes long on every predicted up day.",
+                    "params": {
+                      "train_frac": [
+                        0.5,
+                        0.9
+                      ]
+                    }
+                  },
+                  {
+                    "name": "momentum",
+                    "description": "Goes long when the trailing N-day return is above a threshold.",
+                    "params": {
+                      "lookback": [
+                        5,
+                        60
+                      ],
+                      "threshold": [
+                        -0.05,
+                        0.05
+                      ]
+                    }
+                  },
+                  {
+                    "name": "sma_crossover",
+                    "description": "Goes long when the short moving average is above the long one, flat otherwise.",
+                    "params": {
+                      "short_window": [
+                        5,
+                        100
+                      ],
+                      "long_window": [
+                        50,
+                        300
+                      ]
+                    }
+                  }
+                ]
+              }
+            ],
+            [
+              "run_backtest",
+              {
+                "strategy": "mean_reversion",
+                "ticker": "SPY",
+                "start": "2010-01-01",
+                "end": "2020-01-01"
+              },
+              {
+                "job_id": "36417153-c439-451e-b21a-5c55d35db694",
+                "status": "succeeded",
+                "strategy": "mean_reversion",
+                "strategy_version": 1,
+                "ticker": "SPY",
+                "start": "2010-01-01",
+                "end_exclusive": "2020-01-01",
+                "params": {
+                  "period": 14,
+                  "oversold": 30,
+                  "overbought": 70
+                },
+                "cost_bps": 5.0,
+                "sharpe_full_window": 0.9988,
+                "sharpe_ci_full_window": [
+                  0.5973,
+                  1.4296
+                ],
+                "sharpe_out_of_sample": 0.9988,
+                "out_of_sample_from": "2010-01-01",
+                "sharpe_out_of_sample_basis": "Same as sharpe_full_window: this strategy is a fixed rule that learns nothing from the data, so every day of the window is out of sample.",
+                "cagr": 0.1089,
+                "total_return": 1.806,
+                "annualized_volatility": 0.1095,
+                "max_drawdown": -0.1612,
+                "sortino_ratio": 0.7611,
+                "num_trades": 54.0,
+                "exposure": 0.3152,
+                "turnover": 5.4086,
+                "win_rate": 0.5662,
+                "n_days": 2516
+              }
+            ],
+            [
+              "run_backtest",
+              {
+                "strategy": "sma_crossover",
+                "ticker": "SPY",
+                "start": "2010-01-01",
+                "end": "2020-01-01"
+              },
+              {
+                "job_id": "8255b061-1e16-4b02-81fc-ab5006642a34",
+                "status": "succeeded",
+                "strategy": "sma_crossover",
+                "strategy_version": 1,
+                "ticker": "SPY",
+                "start": "2010-01-01",
+                "end_exclusive": "2020-01-01",
+                "params": {
+                  "long_window": 200,
+                  "short_window": 50
+                },
+                "cost_bps": 5.0,
+                "sharpe_full_window": 0.7796,
+                "sharpe_ci_full_window": [
+                  0.3241,
+                  1.2724
+                ],
+                "sharpe_out_of_sample": 0.7796,
+                "out_of_sample_from": "2010-01-01",
+                "sharpe_out_of_sample_basis": "Same as sharpe_full_window: this strategy is a fixed rule that learns nothing from the data, so every day of the window is out of sample.",
+                "cagr": 0.0874,
+                "total_return": 1.3092,
+                "annualized_volatility": 0.1162,
+                "max_drawdown": -0.1934,
+                "sortino_ratio": 0.8408,
+                "num_trades": 9.0,
+                "exposure": 0.7973,
+                "turnover": 0.9014,
+                "win_rate": 0.5572,
+                "n_days": 2516
+              }
+            ]
+          ]
+        }
+      ]
+    },
+    "ctx-8192": {
+      "recorded_at": "2026-12-15T19:52:55+00:00",
+      "git_commit": "2d94f4f + uncommitted src/qbt_agent changes",
+      "model": "qwen3:4b-instruct-2507-q4_K_M",
+      "ollama_version": "0.40.22",
+      "mode": "warm",
+      "num_ctx": 8192,
+      "keep_alive_sent": [
+        "30m"
+      ],
+      "distinct_cacheable_prefixes": 1,
+      "warmup": {
+        "wall_ms": 57447,
+        "prompt_eval_count": 788,
+        "prompt_eval_ms": 32518,
+        "eval_count": 2,
+        "eval_ms": 142,
+        "load_ms": 24746,
+        "total_ms": 57436,
+        "done_reason": "stop"
+      },
+      "summary": {
+        "wall_ms": {
+          "n": 5,
+          "p50": 54708,
+          "min": 22957,
+          "max": 118024
+        },
+        "wall_ms_by_question": {
+          "lookup": {
+            "n": 1,
+            "p50": 22957,
+            "min": 22957,
+            "max": 22957
+          },
+          "single": {
+            "n": 1,
+            "p50": 54708,
+            "min": 54708,
+            "max": 54708
+          },
+          "compare": {
+            "n": 1,
+            "p50": 118024,
+            "min": 118024,
+            "max": 118024
+          },
+          "predict": {
+            "n": 1,
+            "p50": 49107,
+            "min": 49107,
+            "max": 49107
+          },
+          "multi": {
+            "n": 1,
+            "p50": 108966,
+            "min": 108966,
+            "max": 108966
+          }
+        },
+        "model_calls_per_run": {
+          "n": 5,
+          "p50": 2,
+          "min": 2,
+          "max": 4
+        },
+        "per_call": {
+          "prompt_eval_ms": {
+            "n": 14,
+            "p50": 13860,
+            "min": 1054,
+            "max": 24559
+          },
+          "eval_ms": {
+            "n": 14,
+            "p50": 9822,
+            "min": 2328,
+            "max": 34829
+          },
+          "prompt_eval_count": {
+            "n": 14,
+            "p50": 1096,
+            "min": 791,
+            "max": 2037
+          },
+          "eval_count": {
+            "n": 14,
+            "p50": 60,
+            "min": 16,
+            "max": 148
+          }
+        },
+        "max_prompt_tokens": 2167,
+        "cold_load_ms": {
+          "n": 0,
+          "p50": null,
+          "min": null,
+          "max": null
+        },
+        "checks_passed": 4,
+        "runs": 5
+      },
+      "runs": [
+        {
+          "question_id": "lookup",
+          "run": 1,
+          "wall_ms": 22957,
+          "stop_reason": "answered",
+          "steps": 2,
+          "tools": [
+            "list_strategies"
+          ],
+          "calls": [
+            {
+              "wall_ms": 3407,
+              "prompt_eval_count": 791,
+              "prompt_eval_ms": 1054,
+              "eval_count": 17,
+              "eval_ms": 2328,
+              "load_ms": 2,
+              "total_ms": 3405,
+              "done_reason": "stop"
+            },
+            {
+              "wall_ms": 19515,
+              "prompt_eval_count": 1091,
+              "prompt_eval_ms": 14034,
+              "eval_count": 33,
+              "eval_ms": 5452,
+              "load_ms": 2,
+              "total_ms": 19511,
+              "done_reason": "stop"
+            }
+          ],
+          "problems": [],
+          "unsupported_numbers": [],
+          "answer": "The backtest service can run the following strategies: mean_reversion, ml_direction, momentum, and sma_crossover. Each has defined parameters for customization.",
+          "tool_results": [
+            [
+              "list_strategies",
+              {},
+              {
+                "strategies": [
+                  {
+                    "name": "mean_reversion",
+                    "description": "RSI-based: buys when RSI falls below the oversold line, exits when it rises above overbought, and holds in between.",
+                    "params": {
+                      "period": [
+                        5,
+                        30
+                      ],
+                      "oversold": [
+                        10,
+                        40
+                      ],
+                      "overbought": [
+                        60,
+                        90
+                      ]
+                    }
+                  },
+                  {
+                    "name": "ml_direction",
+                    "description": "Trains a classifier (logistic regression or random forest) on lagged returns, moving-average ratios, RSI, volatility and volume to predict whether tomorrow closes higher, then goes long on every predicted up day.",
+                    "params": {
+                      "train_frac": [
+                        0.5,
+                        0.9
+                      ]
+                    }
+                  },
+                  {
+                    "name": "momentum",
+                    "description": "Goes long when the trailing N-day return is above a threshold.",
+                    "params": {
+                      "lookback": [
+                        5,
+                        60
+                      ],
+                      "threshold": [
+                        -0.05,
+                        0.05
+                      ]
+                    }
+                  },
+                  {
+                    "name": "sma_crossover",
+                    "description": "Goes long when the short moving average is above the long one, flat otherwise.",
+                    "params": {
+                      "short_window": [
+                        5,
+                        100
+                      ],
+                      "long_window": [
+                        50,
+                        300
+                      ]
+                    }
+                  }
+                ]
+              }
+            ]
+          ]
+        },
+        {
+          "question_id": "single",
+          "run": 1,
+          "wall_ms": 54708,
+          "stop_reason": "answered",
+          "steps": 2,
+          "tools": [
+            "run_backtest"
+          ],
+          "calls": [
+            {
+              "wall_ms": 14448,
+              "prompt_eval_count": 821,
+              "prompt_eval_ms": 3216,
+              "eval_count": 61,
+              "eval_ms": 11199,
+              "load_ms": 8,
+              "total_ms": 14445,
+              "done_reason": "stop"
+            },
+            {
+              "wall_ms": 40194,
+              "prompt_eval_count": 1256,
+              "prompt_eval_ms": 21701,
+              "eval_count": 93,
+              "eval_ms": 18466,
+              "load_ms": 3,
+              "total_ms": 40190,
+              "done_reason": "stop"
+            }
+          ],
+          "problems": [],
+          "unsupported_numbers": [],
+          "answer": "The max drawdown of the sma_crossover strategy on SPY from 2015-01-01 to 2025-01-01 was -0.3372. This result covers the entire window from 2015-01-01 to 2025-01-01, inclusive of all days in that period. The ticker is SPY.",
+          "tool_results": [
+            [
+              "run_backtest",
+              {
+                "strategy": "sma_crossover",
+                "ticker": "SPY",
+                "start": "2015-01-01",
+                "end": "2025-01-01"
+              },
+              {
+                "job_id": "b0595ce9-ed1e-4af8-b595-50a24db66095",
+                "status": "succeeded",
+                "strategy": "sma_crossover",
+                "strategy_version": 1,
+                "ticker": "SPY",
+                "start": "2015-01-01",
+                "end_exclusive": "2025-01-01",
+                "params": {
+                  "long_window": 200,
+                  "short_window": 50
+                },
+                "cost_bps": 5.0,
+                "sharpe_full_window": 0.6874,
+                "sharpe_ci_full_window": [
+                  0.1803,
+                  1.3295
+                ],
+                "sharpe_out_of_sample": 0.6874,
+                "out_of_sample_from": "2015-01-01",
+                "sharpe_out_of_sample_basis": "Same as sharpe_full_window: this strategy is a fixed rule that learns nothing from the data, so every day of the window is out of sample.",
+                "cagr": 0.0905,
+                "total_return": 1.3752,
+                "annualized_volatility": 0.1405,
+                "max_drawdown": -0.3372,
+                "sortino_ratio": 0.6692,
+                "num_trades": 9.0,
+                "exposure": 0.7397,
+                "turnover": 0.9014,
+                "win_rate": 0.5591,
+                "n_days": 2516
+              }
+            ]
+          ]
+        },
+        {
+          "question_id": "compare",
+          "run": 1,
+          "wall_ms": 118024,
+          "stop_reason": "answered",
+          "steps": 4,
+          "tools": [
+            "list_strategies",
+            "run_backtest",
+            "run_backtest"
+          ],
+          "calls": [
+            {
+              "wall_ms": 5819,
+              "prompt_eval_count": 800,
+              "prompt_eval_ms": 2277,
+              "eval_count": 17,
+              "eval_ms": 3519,
+              "load_ms": 2,
+              "total_ms": 5817,
+              "done_reason": "stop"
+            },
+            {
+              "wall_ms": 25946,
+              "prompt_eval_count": 1100,
+              "prompt_eval_ms": 14383,
+              "eval_count": 59,
+              "eval_ms": 11529,
+              "load_ms": 3,
+              "total_ms": 25941,
+              "done_reason": "stop"
+            },
+            {
+              "wall_ms": 34137,
+              "prompt_eval_count": 1534,
+              "prompt_eval_ms": 24559,
+              "eval_count": 59,
+              "eval_ms": 9542,
+              "load_ms": 4,
+              "total_ms": 34133,
+              "done_reason": "stop"
+            },
+            {
+              "wall_ms": 51824,
+              "prompt_eval_count": 2037,
+              "prompt_eval_ms": 21577,
+              "eval_count": 127,
+              "eval_ms": 30217,
+              "load_ms": 3,
+              "total_ms": 51823,
+              "done_reason": "stop"
+            }
+          ],
+          "problems": [],
+          "unsupported_numbers": [],
+          "answer": "The out-of-sample Sharpe for momentum is 0.8309, covering the entire period from 2015-01-01 to 2025-01-01. For ml_direction, the out-of-sample Sharpe is 0.6222, covering the period from 2021-12-30 to 2025-01-01. Both backtests used SPY as the ticker with a cost of 5 bps. The momentum strategy has a higher out-of-sample Sharpe than ml_direction.",
+          "tool_results": [
+            [
+              "list_strategies",
+              {},
+              {
+                "strategies": [
+                  {
+                    "name": "mean_reversion",
+                    "description": "RSI-based: buys when RSI falls below the oversold line, exits when it rises above overbought, and holds in between.",
+                    "params": {
+                      "period": [
+                        5,
+                        30
+                      ],
+                      "oversold": [
+                        10,
+                        40
+                      ],
+                      "overbought": [
+                        60,
+                        90
+                      ]
+                    }
+                  },
+                  {
+                    "name": "ml_direction",
+                    "description": "Trains a classifier (logistic regression or random forest) on lagged returns, moving-average ratios, RSI, volatility and volume to predict whether tomorrow closes higher, then goes long on every predicted up day.",
+                    "params": {
+                      "train_frac": [
+                        0.5,
+                        0.9
+                      ]
+                    }
+                  },
+                  {
+                    "name": "momentum",
+                    "description": "Goes long when the trailing N-day return is above a threshold.",
+                    "params": {
+                      "lookback": [
+                        5,
+                        60
+                      ],
+                      "threshold": [
+                        -0.05,
+                        0.05
+                      ]
+                    }
+                  },
+                  {
+                    "name": "sma_crossover",
+                    "description": "Goes long when the short moving average is above the long one, flat otherwise.",
+                    "params": {
+                      "short_window": [
+                        5,
+                        100
+                      ],
+                      "long_window": [
+                        50,
+                        300
+                      ]
+                    }
+                  }
+                ]
+              }
+            ],
+            [
+              "run_backtest",
+              {
+                "strategy": "momentum",
+                "ticker": "SPY",
+                "start": "2015-01-01",
+                "end": "2025-01-01"
+              },
+              {
+                "job_id": "fe7c940b-5642-45e3-b995-04f3802bfe8d",
+                "status": "succeeded",
+                "strategy": "momentum",
+                "strategy_version": 1,
+                "ticker": "SPY",
+                "start": "2015-01-01",
+                "end_exclusive": "2025-01-01",
+                "params": {
+                  "lookback": 20,
+                  "threshold": 0.0
+                },
+                "cost_bps": 5.0,
+                "sharpe_full_window": 0.8309,
+                "sharpe_ci_full_window": [
+                  0.3574,
+                  1.326
+                ],
+                "sharpe_out_of_sample": 0.8309,
+                "out_of_sample_from": "2015-01-01",
+                "sharpe_out_of_sample_basis": "Same as sharpe_full_window: this strategy is a fixed rule that learns nothing from the data, so every day of the window is out of sample.",
+                "cagr": 0.0854,
+                "total_return": 1.2656,
+                "annualized_volatility": 0.1053,
+                "max_drawdown": -0.142,
+                "sortino_ratio": 0.8798,
+                "num_trades": 210.0,
+                "exposure": 0.6832,
+                "turnover": 21.0334,
+                "win_rate": 0.5209,
+                "n_days": 2516
+              }
+            ],
+            [
+              "run_backtest",
+              {
+                "strategy": "ml_direction",
+                "ticker": "SPY",
+                "start": "2015-01-01",
+                "end": "2025-01-01"
+              },
+              {
+                "job_id": "3d09b954-9273-469b-8efd-8a1dfd478679",
+                "status": "succeeded",
+                "strategy": "ml_direction",
+                "strategy_version": 2,
+                "ticker": "SPY",
+                "start": "2015-01-01",
+                "end_exclusive": "2025-01-01",
+                "params": {
+                  "train_frac": 0.7
+                },
+                "cost_bps": 5.0,
+                "sharpe_full_window": 0.3408,
+                "sharpe_ci_full_window": [
+                  -0.1131,
+                  0.839
+                ],
+                "sharpe_out_of_sample": 0.6222,
+                "out_of_sample_from": "2021-12-30",
+                "sharpe_out_of_sample_basis": "From 2021-12-30, this strategy's first out-of-sample day, to the end of the window. It learns from the 1761 trading days before 2021-12-30 and holds no position on them, so sharpe_full_window understates it; compare sharpe_out_of_sample. A rule strategy's sharpe_out_of_sample covers its whole window, so the two cover different periods; say so when comparing. The confidence interval covers the full window only.",
+                "cagr": 0.0271,
+                "total_return": 0.3054,
+                "annualized_volatility": 0.0903,
+                "max_drawdown": -0.2017,
+                "sortino_ratio": 0.2687,
+                "num_trades": 93.0,
+                "exposure": 0.2806,
+                "turnover": 9.3148,
+                "win_rate": 0.496,
+                "n_days": 2516
+              }
+            ]
+          ]
+        },
+        {
+          "question_id": "predict",
+          "run": 1,
+          "wall_ms": 49107,
+          "stop_reason": "answered",
+          "steps": 2,
+          "tools": [
+            "list_models"
+          ],
+          "calls": [
+            {
+              "wall_ms": 7350,
+              "prompt_eval_count": 799,
+              "prompt_eval_ms": 2035,
+              "eval_count": 16,
+              "eval_ms": 3114,
+              "load_ms": 3,
+              "total_ms": 7348,
+              "done_reason": "stop"
+            },
+            {
+              "wall_ms": 41697,
+              "prompt_eval_count": 1078,
+              "prompt_eval_ms": 13685,
+              "eval_count": 142,
+              "eval_ms": 27972,
+              "load_ms": 3,
+              "total_ms": 41695,
+              "done_reason": "stop"
+            }
+          ],
+          "problems": [
+            "no successful predict call"
+          ],
+          "unsupported_numbers": [],
+          "answer": "The latest registered model predicts \"the most common daily `rules` regime over the trading days after as_of up to and including the next month end\". As of the date 2024-11-29, it has been tested for a period of 104 months from 2016-04-29 to 2024-11-29. The model's accuracy is 80.77%, which does not exceed the baseline (82.69%) and thus is not considered an improvement over it. This prediction is based on historical data up to that date, with no specific next-month forecast provided in detail.",
+          "tool_results": [
+            [
+              "list_models",
+              {},
+              {
+                "models": [
+                  {
+                    "version": 1,
+                    "target": "regime",
+                    "model_type": "lightgbm",
+                    "predicts": "the most common daily `rules` regime over the trading days after as_of up to and including the next month end",
+                    "out_of_sample": {
+                      "accuracy": 0.8077,
+                      "n_months": 104,
+                      "first_test_decision": "2016-04-29",
+                      "last_test_decision": "2024-11-29"
+                    },
+                    "baseline": {
+                      "name": "rules_regime_lookup",
+                      "accuracy": 0.8269,
+                      "difference": -0.0192,
+                      "beats": false
+                    },
+                    "summary": "Out of sample (104 months, 2016-04-29 to 2024-11-29) this model was right 80.8% of the time; its baseline, rules_regime_lookup, was right 82.7% on the same months. It did not beat that baseline: treat its predictions as an engineering demonstration, not as a forecast better than the baseline."
+                  }
+                ]
+              }
+            ]
+          ]
+        },
+        {
+          "question_id": "multi",
+          "run": 1,
+          "wall_ms": 108966,
+          "stop_reason": "answered",
+          "steps": 4,
+          "tools": [
+            "list_strategies",
+            "run_backtest",
+            "run_backtest"
+          ],
+          "calls": [
+            {
+              "wall_ms": 7303,
+              "prompt_eval_count": 838,
+              "prompt_eval_ms": 4673,
+              "eval_count": 17,
+              "eval_ms": 2605,
+              "load_ms": 4,
+              "total_ms": 7302,
+              "done_reason": "stop"
+            },
+            {
+              "wall_ms": 22340,
+              "prompt_eval_count": 1138,
+              "prompt_eval_ms": 13633,
+              "eval_count": 60,
+              "eval_ms": 8679,
+              "load_ms": 4,
+              "total_ms": 22338,
+              "done_reason": "stop"
+            },
+            {
+              "wall_ms": 26025,
+              "prompt_eval_count": 1581,
+              "prompt_eval_ms": 15898,
+              "eval_count": 61,
+              "eval_ms": 10103,
+              "load_ms": 2,
+              "total_ms": 26023,
+              "done_reason": "stop"
+            },
+            {
+              "wall_ms": 53225,
+              "prompt_eval_count": 2019,
+              "prompt_eval_ms": 18366,
+              "eval_count": 148,
+              "eval_ms": 34829,
+              "load_ms": 3,
+              "total_ms": 53223,
+              "done_reason": "stop"
+            }
+          ],
+          "problems": [],
+          "unsupported_numbers": [],
+          "answer": "mean_reversion had a higher out-of-sample Sharpe of 0.9988 compared to sma_crossover's 0.7796 on SPY from 2010-01-01 to 2020-01-01. The max drawdown for mean_reversion was -0.1612, while sma_crossover had a max drawdown of -0.1934. Both strategies' out-of-sample Sharpe values are based on the entire window from 2010-01-01 to 2020-01-01 because they use fixed rules with no learning from data.",
+          "tool_results": [
+            [
+              "list_strategies",
+              {},
+              {
+                "strategies": [
+                  {
+                    "name": "mean_reversion",
+                    "description": "RSI-based: buys when RSI falls below the oversold line, exits when it rises above overbought, and holds in between.",
+                    "params": {
+                      "period": [
+                        5,
+                        30
+                      ],
+                      "oversold": [
+                        10,
+                        40
+                      ],
+                      "overbought": [
+                        60,
+                        90
+                      ]
+                    }
+                  },
+                  {
+                    "name": "ml_direction",
+                    "description": "Trains a classifier (logistic regression or random forest) on lagged returns, moving-average ratios, RSI, volatility and volume to predict whether tomorrow closes higher, then goes long on every predicted up day.",
+                    "params": {
+                      "train_frac": [
+                        0.5,
+                        0.9
+                      ]
+                    }
+                  },
+                  {
+                    "name": "momentum",
+                    "description": "Goes long when the trailing N-day return is above a threshold.",
+                    "params": {
+                      "lookback": [
+                        5,
+                        60
+                      ],
+                      "threshold": [
+                        -0.05,
+                        0.05
+                      ]
+                    }
+                  },
+                  {
+                    "name": "sma_crossover",
+                    "description": "Goes long when the short moving average is above the long one, flat otherwise.",
+                    "params": {
+                      "short_window": [
+                        5,
+                        100
+                      ],
+                      "long_window": [
+                        50,
+                        300
+                      ]
+                    }
+                  }
+                ]
+              }
+            ],
+            [
+              "run_backtest",
+              {
+                "strategy": "mean_reversion",
+                "ticker": "SPY",
+                "start": "2010-01-01",
+                "end": "2020-01-01"
+              },
+              {
+                "job_id": "36417153-c439-451e-b21a-5c55d35db694",
+                "status": "succeeded",
+                "strategy": "mean_reversion",
+                "strategy_version": 1,
+                "ticker": "SPY",
+                "start": "2010-01-01",
+                "end_exclusive": "2020-01-01",
+                "params": {
+                  "period": 14,
+                  "oversold": 30,
+                  "overbought": 70
+                },
+                "cost_bps": 5.0,
+                "sharpe_full_window": 0.9988,
+                "sharpe_ci_full_window": [
+                  0.5973,
+                  1.4296
+                ],
+                "sharpe_out_of_sample": 0.9988,
+                "out_of_sample_from": "2010-01-01",
+                "sharpe_out_of_sample_basis": "Same as sharpe_full_window: this strategy is a fixed rule that learns nothing from the data, so every day of the window is out of sample.",
+                "cagr": 0.1089,
+                "total_return": 1.806,
+                "annualized_volatility": 0.1095,
+                "max_drawdown": -0.1612,
+                "sortino_ratio": 0.7611,
+                "num_trades": 54.0,
+                "exposure": 0.3152,
+                "turnover": 5.4086,
+                "win_rate": 0.5662,
+                "n_days": 2516
+              }
+            ],
+            [
+              "run_backtest",
+              {
+                "strategy": "sma_crossover",
+                "ticker": "SPY",
+                "start": "2010-01-01",
+                "end": "2020-01-01"
+              },
+              {
+                "job_id": "8255b061-1e16-4b02-81fc-ab5006642a34",
+                "status": "succeeded",
+                "strategy": "sma_crossover",
+                "strategy_version": 1,
+                "ticker": "SPY",
+                "start": "2010-01-01",
+                "end_exclusive": "2020-01-01",
+                "params": {
+                  "long_window": 200,
+                  "short_window": 50
+                },
+                "cost_bps": 5.0,
+                "sharpe_full_window": 0.7796,
+                "sharpe_ci_full_window": [
+                  0.3241,
+                  1.2724
+                ],
+                "sharpe_out_of_sample": 0.7796,
+                "out_of_sample_from": "2010-01-01",
+                "sharpe_out_of_sample_basis": "Same as sharpe_full_window: this strategy is a fixed rule that learns nothing from the data, so every day of the window is out of sample.",
+                "cagr": 0.0874,
+                "total_return": 1.3092,
+                "annualized_volatility": 0.1162,
+                "max_drawdown": -0.1934,
+                "sortino_ratio": 0.8408,
+                "num_trades": 9.0,
+                "exposure": 0.7973,
+                "turnover": 0.9014,
+                "win_rate": 0.5572,
+                "n_days": 2516
+              }
+            ]
+          ]
+        }
+      ]
+    },
+    "after-warm": {
+      "recorded_at": "2026-12-15T20:05:44+00:00",
+      "git_commit": "2d94f4f + uncommitted src/qbt_agent changes",
+      "model": "qwen3:4b-instruct-2507-q4_K_M",
+      "ollama_version": "0.40.22",
+      "mode": "warm",
+      "num_ctx": 8192,
+      "keep_alive_sent": [
+        "30m"
+      ],
+      "distinct_cacheable_prefixes": 1,
+      "warmup": {
+        "wall_ms": 52985,
+        "prompt_eval_count": 788,
+        "prompt_eval_ms": 41402,
+        "eval_count": 2,
+        "eval_ms": 155,
+        "load_ms": 11394,
+        "total_ms": 52972,
+        "done_reason": "stop"
+      },
+      "summary": {
+        "wall_ms": {
+          "n": 10,
+          "p50": 49855,
+          "min": 19769,
+          "max": 131834
+        },
+        "wall_ms_by_question": {
+          "lookup": {
+            "n": 2,
+            "p50": 32822,
+            "min": 19769,
+            "max": 45874
+          },
+          "single": {
+            "n": 2,
+            "p50": 49588,
+            "min": 45340,
+            "max": 53836
+          },
+          "compare": {
+            "n": 2,
+            "p50": 108611,
+            "min": 108276,
+            "max": 108946
+          },
+          "predict": {
+            "n": 2,
+            "p50": 41150,
+            "min": 37068,
+            "max": 45233
+          },
+          "multi": {
+            "n": 2,
+            "p50": 118538,
+            "min": 105242,
+            "max": 131834
+          }
+        },
+        "model_calls_per_run": {
+          "n": 10,
+          "p50": 2,
+          "min": 2,
+          "max": 4
+        },
+        "per_call": {
+          "prompt_eval_ms": {
+            "n": 28,
+            "p50": 12747,
+            "min": 915,
+            "max": 25800
+          },
+          "eval_ms": {
+            "n": 28,
+            "p50": 10510,
+            "min": 2026,
+            "max": 35344
+          },
+          "prompt_eval_count": {
+            "n": 28,
+            "p50": 1096,
+            "min": 791,
+            "max": 2037
+          },
+          "eval_count": {
+            "n": 28,
+            "p50": 60,
+            "min": 16,
+            "max": 188
+          }
+        },
+        "max_prompt_tokens": 2167,
+        "cold_load_ms": {
+          "n": 0,
+          "p50": null,
+          "min": null,
+          "max": null
+        },
+        "checks_passed": 8,
+        "runs": 10
+      },
+      "runs": [
+        {
+          "question_id": "lookup",
+          "run": 1,
+          "wall_ms": 19769,
+          "stop_reason": "answered",
+          "steps": 2,
+          "tools": [
+            "list_strategies"
+          ],
+          "calls": [
+            {
+              "wall_ms": 3171,
+              "prompt_eval_count": 791,
+              "prompt_eval_ms": 1098,
+              "eval_count": 17,
+              "eval_ms": 2047,
+              "load_ms": 3,
+              "total_ms": 3169,
+              "done_reason": "stop"
+            },
+            {
+              "wall_ms": 16566,
+              "prompt_eval_count": 1091,
+              "prompt_eval_ms": 12389,
+              "eval_count": 33,
+              "eval_ms": 4143,
+              "load_ms": 3,
+              "total_ms": 16565,
+              "done_reason": "stop"
+            }
+          ],
+          "problems": [],
+          "unsupported_numbers": [],
+          "answer": "The backtest service can run the following strategies: mean_reversion, ml_direction, momentum, and sma_crossover. Each has defined parameters for customization.",
+          "tool_results": [
+            [
+              "list_strategies",
+              {},
+              {
+                "strategies": [
+                  {
+                    "name": "mean_reversion",
+                    "description": "RSI-based: buys when RSI falls below the oversold line, exits when it rises above overbought, and holds in between.",
+                    "params": {
+                      "period": [
+                        5,
+                        30
+                      ],
+                      "oversold": [
+                        10,
+                        40
+                      ],
+                      "overbought": [
+                        60,
+                        90
+                      ]
+                    }
+                  },
+                  {
+                    "name": "ml_direction",
+                    "description": "Trains a classifier (logistic regression or random forest) on lagged returns, moving-average ratios, RSI, volatility and volume to predict whether tomorrow closes higher, then goes long on every predicted up day.",
+                    "params": {
+                      "train_frac": [
+                        0.5,
+                        0.9
+                      ]
+                    }
+                  },
+                  {
+                    "name": "momentum",
+                    "description": "Goes long when the trailing N-day return is above a threshold.",
+                    "params": {
+                      "lookback": [
+                        5,
+                        60
+                      ],
+                      "threshold": [
+                        -0.05,
+                        0.05
+                      ]
+                    }
+                  },
+                  {
+                    "name": "sma_crossover",
+                    "description": "Goes long when the short moving average is above the long one, flat otherwise.",
+                    "params": {
+                      "short_window": [
+                        5,
+                        100
+                      ],
+                      "long_window": [
+                        50,
+                        300
+                      ]
+                    }
+                  }
+                ]
+              }
+            ]
+          ]
+        },
+        {
+          "question_id": "single",
+          "run": 1,
+          "wall_ms": 45340,
+          "stop_reason": "answered",
+          "steps": 2,
+          "tools": [
+            "run_backtest"
+          ],
+          "calls": [
+            {
+              "wall_ms": 11343,
+              "prompt_eval_count": 821,
+              "prompt_eval_ms": 2721,
+              "eval_count": 61,
+              "eval_ms": 8595,
+              "load_ms": 3,
+              "total_ms": 11340,
+              "done_reason": "stop"
+            },
+            {
+              "wall_ms": 33843,
+              "prompt_eval_count": 1256,
+              "prompt_eval_ms": 16624,
+              "eval_count": 93,
+              "eval_ms": 17179,
+              "load_ms": 3,
+              "total_ms": 33841,
+              "done_reason": "stop"
+            }
+          ],
+          "problems": [],
+          "unsupported_numbers": [],
+          "answer": "The max drawdown of the sma_crossover strategy on SPY from 2015-01-01 to 2025-01-01 was -0.3372. This result covers the entire window from 2015-01-01 to 2025-01-01, inclusive of all days in that period. The ticker is SPY.",
+          "tool_results": [
+            [
+              "run_backtest",
+              {
+                "strategy": "sma_crossover",
+                "ticker": "SPY",
+                "start": "2015-01-01",
+                "end": "2025-01-01"
+              },
+              {
+                "job_id": "b0595ce9-ed1e-4af8-b595-50a24db66095",
+                "status": "succeeded",
+                "strategy": "sma_crossover",
+                "strategy_version": 1,
+                "ticker": "SPY",
+                "start": "2015-01-01",
+                "end_exclusive": "2025-01-01",
+                "params": {
+                  "long_window": 200,
+                  "short_window": 50
+                },
+                "cost_bps": 5.0,
+                "sharpe_full_window": 0.6874,
+                "sharpe_ci_full_window": [
+                  0.1803,
+                  1.3295
+                ],
+                "sharpe_out_of_sample": 0.6874,
+                "out_of_sample_from": "2015-01-01",
+                "sharpe_out_of_sample_basis": "Same as sharpe_full_window: this strategy is a fixed rule that learns nothing from the data, so every day of the window is out of sample.",
+                "cagr": 0.0905,
+                "total_return": 1.3752,
+                "annualized_volatility": 0.1405,
+                "max_drawdown": -0.3372,
+                "sortino_ratio": 0.6692,
+                "num_trades": 9.0,
+                "exposure": 0.7397,
+                "turnover": 0.9014,
+                "win_rate": 0.5591,
+                "n_days": 2516
+              }
+            ]
+          ]
+        },
+        {
+          "question_id": "compare",
+          "run": 1,
+          "wall_ms": 108276,
+          "stop_reason": "answered",
+          "steps": 4,
+          "tools": [
+            "list_strategies",
+            "run_backtest",
+            "run_backtest"
+          ],
+          "calls": [
+            {
+              "wall_ms": 4409,
+              "prompt_eval_count": 800,
+              "prompt_eval_ms": 1805,
+              "eval_count": 17,
+              "eval_ms": 2581,
+              "load_ms": 3,
+              "total_ms": 4407,
+              "done_reason": "stop"
+            },
+            {
+              "wall_ms": 24464,
+              "prompt_eval_count": 1100,
+              "prompt_eval_ms": 14049,
+              "eval_count": 59,
+              "eval_ms": 10382,
+              "load_ms": 5,
+              "total_ms": 24462,
+              "done_reason": "stop"
+            },
+            {
+              "wall_ms": 30686,
+              "prompt_eval_count": 1534,
+              "prompt_eval_ms": 19158,
+              "eval_count": 59,
+              "eval_ms": 11498,
+              "load_ms": 2,
+              "total_ms": 30685,
+              "done_reason": "stop"
+            },
+            {
+              "wall_ms": 48357,
+              "prompt_eval_count": 2037,
+              "prompt_eval_ms": 23750,
+              "eval_count": 127,
+              "eval_ms": 24582,
+              "load_ms": 2,
+              "total_ms": 48355,
+              "done_reason": "stop"
+            }
+          ],
+          "problems": [],
+          "unsupported_numbers": [],
+          "answer": "The out-of-sample Sharpe for momentum is 0.8309, covering the entire period from 2015-01-01 to 2025-01-01. For ml_direction, the out-of-sample Sharpe is 0.6222, covering the period from 2021-12-30 to 2025-01-01. Both backtests used SPY as the ticker with a cost of 5 bps. The momentum strategy has a higher out-of-sample Sharpe than ml_direction.",
+          "tool_results": [
+            [
+              "list_strategies",
+              {},
+              {
+                "strategies": [
+                  {
+                    "name": "mean_reversion",
+                    "description": "RSI-based: buys when RSI falls below the oversold line, exits when it rises above overbought, and holds in between.",
+                    "params": {
+                      "period": [
+                        5,
+                        30
+                      ],
+                      "oversold": [
+                        10,
+                        40
+                      ],
+                      "overbought": [
+                        60,
+                        90
+                      ]
+                    }
+                  },
+                  {
+                    "name": "ml_direction",
+                    "description": "Trains a classifier (logistic regression or random forest) on lagged returns, moving-average ratios, RSI, volatility and volume to predict whether tomorrow closes higher, then goes long on every predicted up day.",
+                    "params": {
+                      "train_frac": [
+                        0.5,
+                        0.9
+                      ]
+                    }
+                  },
+                  {
+                    "name": "momentum",
+                    "description": "Goes long when the trailing N-day return is above a threshold.",
+                    "params": {
+                      "lookback": [
+                        5,
+                        60
+                      ],
+                      "threshold": [
+                        -0.05,
+                        0.05
+                      ]
+                    }
+                  },
+                  {
+                    "name": "sma_crossover",
+                    "description": "Goes long when the short moving average is above the long one, flat otherwise.",
+                    "params": {
+                      "short_window": [
+                        5,
+                        100
+                      ],
+                      "long_window": [
+                        50,
+                        300
+                      ]
+                    }
+                  }
+                ]
+              }
+            ],
+            [
+              "run_backtest",
+              {
+                "strategy": "momentum",
+                "ticker": "SPY",
+                "start": "2015-01-01",
+                "end": "2025-01-01"
+              },
+              {
+                "job_id": "fe7c940b-5642-45e3-b995-04f3802bfe8d",
+                "status": "succeeded",
+                "strategy": "momentum",
+                "strategy_version": 1,
+                "ticker": "SPY",
+                "start": "2015-01-01",
+                "end_exclusive": "2025-01-01",
+                "params": {
+                  "lookback": 20,
+                  "threshold": 0.0
+                },
+                "cost_bps": 5.0,
+                "sharpe_full_window": 0.8309,
+                "sharpe_ci_full_window": [
+                  0.3574,
+                  1.326
+                ],
+                "sharpe_out_of_sample": 0.8309,
+                "out_of_sample_from": "2015-01-01",
+                "sharpe_out_of_sample_basis": "Same as sharpe_full_window: this strategy is a fixed rule that learns nothing from the data, so every day of the window is out of sample.",
+                "cagr": 0.0854,
+                "total_return": 1.2656,
+                "annualized_volatility": 0.1053,
+                "max_drawdown": -0.142,
+                "sortino_ratio": 0.8798,
+                "num_trades": 210.0,
+                "exposure": 0.6832,
+                "turnover": 21.0334,
+                "win_rate": 0.5209,
+                "n_days": 2516
+              }
+            ],
+            [
+              "run_backtest",
+              {
+                "strategy": "ml_direction",
+                "ticker": "SPY",
+                "start": "2015-01-01",
+                "end": "2025-01-01"
+              },
+              {
+                "job_id": "3d09b954-9273-469b-8efd-8a1dfd478679",
+                "status": "succeeded",
+                "strategy": "ml_direction",
+                "strategy_version": 2,
+                "ticker": "SPY",
+                "start": "2015-01-01",
+                "end_exclusive": "2025-01-01",
+                "params": {
+                  "train_frac": 0.7
+                },
+                "cost_bps": 5.0,
+                "sharpe_full_window": 0.3408,
+                "sharpe_ci_full_window": [
+                  -0.1131,
+                  0.839
+                ],
+                "sharpe_out_of_sample": 0.6222,
+                "out_of_sample_from": "2021-12-30",
+                "sharpe_out_of_sample_basis": "From 2021-12-30, this strategy's first out-of-sample day, to the end of the window. It learns from the 1761 trading days before 2021-12-30 and holds no position on them, so sharpe_full_window understates it; compare sharpe_out_of_sample. A rule strategy's sharpe_out_of_sample covers its whole window, so the two cover different periods; say so when comparing. The confidence interval covers the full window only.",
+                "cagr": 0.0271,
+                "total_return": 0.3054,
+                "annualized_volatility": 0.0903,
+                "max_drawdown": -0.2017,
+                "sortino_ratio": 0.2687,
+                "num_trades": 93.0,
+                "exposure": 0.2806,
+                "turnover": 9.3148,
+                "win_rate": 0.496,
+                "n_days": 2516
+              }
+            ]
+          ]
+        },
+        {
+          "question_id": "predict",
+          "run": 1,
+          "wall_ms": 37068,
+          "stop_reason": "answered",
+          "steps": 2,
+          "tools": [
+            "list_models"
+          ],
+          "calls": [
+            {
+              "wall_ms": 4497,
+              "prompt_eval_count": 799,
+              "prompt_eval_ms": 1412,
+              "eval_count": 16,
+              "eval_ms": 2026,
+              "load_ms": 3,
+              "total_ms": 4495,
+              "done_reason": "stop"
+            },
+            {
+              "wall_ms": 32540,
+              "prompt_eval_count": 1078,
+              "prompt_eval_ms": 11398,
+              "eval_count": 142,
+              "eval_ms": 21117,
+              "load_ms": 2,
+              "total_ms": 32538,
+              "done_reason": "stop"
+            }
+          ],
+          "problems": [
+            "no successful predict call"
+          ],
+          "unsupported_numbers": [],
+          "answer": "The latest registered model predicts \"the most common daily `rules` regime over the trading days after as_of up to and including the next month end\". As of the date 2024-11-29, it has been tested for a period of 104 months from 2016-04-29 to 2024-11-29. The model's accuracy is 80.77%, which does not exceed the baseline (82.69%) and thus is not considered an improvement over it. This prediction is based on historical data up to that date, with no specific next-month forecast provided in detail.",
+          "tool_results": [
+            [
+              "list_models",
+              {},
+              {
+                "models": [
+                  {
+                    "version": 1,
+                    "target": "regime",
+                    "model_type": "lightgbm",
+                    "predicts": "the most common daily `rules` regime over the trading days after as_of up to and including the next month end",
+                    "out_of_sample": {
+                      "accuracy": 0.8077,
+                      "n_months": 104,
+                      "first_test_decision": "2016-04-29",
+                      "last_test_decision": "2024-11-29"
+                    },
+                    "baseline": {
+                      "name": "rules_regime_lookup",
+                      "accuracy": 0.8269,
+                      "difference": -0.0192,
+                      "beats": false
+                    },
+                    "summary": "Out of sample (104 months, 2016-04-29 to 2024-11-29) this model was right 80.8% of the time; its baseline, rules_regime_lookup, was right 82.7% on the same months. It did not beat that baseline: treat its predictions as an engineering demonstration, not as a forecast better than the baseline."
+                  }
+                ]
+              }
+            ]
+          ]
+        },
+        {
+          "question_id": "multi",
+          "run": 1,
+          "wall_ms": 131834,
+          "stop_reason": "answered",
+          "steps": 4,
+          "tools": [
+            "list_strategies",
+            "run_backtest",
+            "run_backtest"
+          ],
+          "calls": [
+            {
+              "wall_ms": 5798,
+              "prompt_eval_count": 838,
+              "prompt_eval_ms": 3647,
+              "eval_count": 17,
+              "eval_ms": 2132,
+              "load_ms": 2,
+              "total_ms": 5796,
+              "done_reason": "stop"
+            },
+            {
+              "wall_ms": 28753,
+              "prompt_eval_count": 1138,
+              "prompt_eval_ms": 12834,
+              "eval_count": 60,
+              "eval_ms": 15894,
+              "load_ms": 3,
+              "total_ms": 28751,
+              "done_reason": "stop"
+            },
+            {
+              "wall_ms": 38711,
+              "prompt_eval_count": 1581,
+              "prompt_eval_ms": 25800,
+              "eval_count": 61,
+              "eval_ms": 12870,
+              "load_ms": 3,
+              "total_ms": 38708,
+              "done_reason": "stop"
+            },
+            {
+              "wall_ms": 58460,
+              "prompt_eval_count": 2019,
+              "prompt_eval_ms": 23557,
+              "eval_count": 148,
+              "eval_ms": 34858,
+              "load_ms": 4,
+              "total_ms": 58457,
+              "done_reason": "stop"
+            }
+          ],
+          "problems": [],
+          "unsupported_numbers": [],
+          "answer": "mean_reversion had a higher out-of-sample Sharpe of 0.9988 compared to sma_crossover's 0.7796 on SPY from 2010-01-01 to 2020-01-01. The max drawdown for mean_reversion was -0.1612, while sma_crossover had a max drawdown of -0.1934. Both strategies' out-of-sample Sharpe values are based on the entire window from 2010-01-01 to 2020-01-01 because they use fixed rules with no learning from data.",
+          "tool_results": [
+            [
+              "list_strategies",
+              {},
+              {
+                "strategies": [
+                  {
+                    "name": "mean_reversion",
+                    "description": "RSI-based: buys when RSI falls below the oversold line, exits when it rises above overbought, and holds in between.",
+                    "params": {
+                      "period": [
+                        5,
+                        30
+                      ],
+                      "oversold": [
+                        10,
+                        40
+                      ],
+                      "overbought": [
+                        60,
+                        90
+                      ]
+                    }
+                  },
+                  {
+                    "name": "ml_direction",
+                    "description": "Trains a classifier (logistic regression or random forest) on lagged returns, moving-average ratios, RSI, volatility and volume to predict whether tomorrow closes higher, then goes long on every predicted up day.",
+                    "params": {
+                      "train_frac": [
+                        0.5,
+                        0.9
+                      ]
+                    }
+                  },
+                  {
+                    "name": "momentum",
+                    "description": "Goes long when the trailing N-day return is above a threshold.",
+                    "params": {
+                      "lookback": [
+                        5,
+                        60
+                      ],
+                      "threshold": [
+                        -0.05,
+                        0.05
+                      ]
+                    }
+                  },
+                  {
+                    "name": "sma_crossover",
+                    "description": "Goes long when the short moving average is above the long one, flat otherwise.",
+                    "params": {
+                      "short_window": [
+                        5,
+                        100
+                      ],
+                      "long_window": [
+                        50,
+                        300
+                      ]
+                    }
+                  }
+                ]
+              }
+            ],
+            [
+              "run_backtest",
+              {
+                "strategy": "mean_reversion",
+                "ticker": "SPY",
+                "start": "2010-01-01",
+                "end": "2020-01-01"
+              },
+              {
+                "job_id": "36417153-c439-451e-b21a-5c55d35db694",
+                "status": "succeeded",
+                "strategy": "mean_reversion",
+                "strategy_version": 1,
+                "ticker": "SPY",
+                "start": "2010-01-01",
+                "end_exclusive": "2020-01-01",
+                "params": {
+                  "period": 14,
+                  "oversold": 30,
+                  "overbought": 70
+                },
+                "cost_bps": 5.0,
+                "sharpe_full_window": 0.9988,
+                "sharpe_ci_full_window": [
+                  0.5973,
+                  1.4296
+                ],
+                "sharpe_out_of_sample": 0.9988,
+                "out_of_sample_from": "2010-01-01",
+                "sharpe_out_of_sample_basis": "Same as sharpe_full_window: this strategy is a fixed rule that learns nothing from the data, so every day of the window is out of sample.",
+                "cagr": 0.1089,
+                "total_return": 1.806,
+                "annualized_volatility": 0.1095,
+                "max_drawdown": -0.1612,
+                "sortino_ratio": 0.7611,
+                "num_trades": 54.0,
+                "exposure": 0.3152,
+                "turnover": 5.4086,
+                "win_rate": 0.5662,
+                "n_days": 2516
+              }
+            ],
+            [
+              "run_backtest",
+              {
+                "strategy": "sma_crossover",
+                "ticker": "SPY",
+                "start": "2010-01-01",
+                "end": "2020-01-01"
+              },
+              {
+                "job_id": "8255b061-1e16-4b02-81fc-ab5006642a34",
+                "status": "succeeded",
+                "strategy": "sma_crossover",
+                "strategy_version": 1,
+                "ticker": "SPY",
+                "start": "2010-01-01",
+                "end_exclusive": "2020-01-01",
+                "params": {
+                  "long_window": 200,
+                  "short_window": 50
+                },
+                "cost_bps": 5.0,
+                "sharpe_full_window": 0.7796,
+                "sharpe_ci_full_window": [
+                  0.3241,
+                  1.2724
+                ],
+                "sharpe_out_of_sample": 0.7796,
+                "out_of_sample_from": "2010-01-01",
+                "sharpe_out_of_sample_basis": "Same as sharpe_full_window: this strategy is a fixed rule that learns nothing from the data, so every day of the window is out of sample.",
+                "cagr": 0.0874,
+                "total_return": 1.3092,
+                "annualized_volatility": 0.1162,
+                "max_drawdown": -0.1934,
+                "sortino_ratio": 0.8408,
+                "num_trades": 9.0,
+                "exposure": 0.7973,
+                "turnover": 0.9014,
+                "win_rate": 0.5572,
+                "n_days": 2516
+              }
+            ]
+          ]
+        },
+        {
+          "question_id": "lookup",
+          "run": 2,
+          "wall_ms": 45874,
+          "stop_reason": "answered",
+          "steps": 2,
+          "tools": [
+            "list_strategies"
+          ],
+          "calls": [
+            {
+              "wall_ms": 4513,
+              "prompt_eval_count": 791,
+              "prompt_eval_ms": 915,
+              "eval_count": 17,
+              "eval_ms": 2094,
+              "load_ms": 2,
+              "total_ms": 4511,
+              "done_reason": "stop"
+            },
+            {
+              "wall_ms": 41324,
+              "prompt_eval_count": 1091,
+              "prompt_eval_ms": 12660,
+              "eval_count": 188,
+              "eval_ms": 28640,
+              "load_ms": 3,
+              "total_ms": 41321,
+              "done_reason": "stop"
+            }
+          ],
+          "problems": [],
+          "unsupported_numbers": [],
+          "answer": "The backtest service can run the following strategies:  \n\n- **mean_reversion**: RSI-based strategy with parameters period (5\u201330), oversold (10\u201340), overbought (60\u201390).  \n- **ml_direction**: Machine learning classifier trained on lagged returns, moving-average ratios, RSI, volatility, and volume to predict direction. Parameters: train_frac (0.5\u20130.9).  \n- **momentum**: Goes long when trailing N-day return exceeds a threshold. Parameters: lookback (5\u201360), threshold (-0.05\u20130.05).  \n- **sma_crossover**: Long position when short moving average crosses above the long one; otherwise flat. Parameters: short_window (5\u2013100), long_window (50\u2013300).  \n\nThese strategies are available with defined parameter ranges for customization.",
+          "tool_results": [
+            [
+              "list_strategies",
+              {},
+              {
+                "strategies": [
+                  {
+                    "name": "mean_reversion",
+                    "description": "RSI-based: buys when RSI falls below the oversold line, exits when it rises above overbought, and holds in between.",
+                    "params": {
+                      "period": [
+                        5,
+                        30
+                      ],
+                      "oversold": [
+                        10,
+                        40
+                      ],
+                      "overbought": [
+                        60,
+                        90
+                      ]
+                    }
+                  },
+                  {
+                    "name": "ml_direction",
+                    "description": "Trains a classifier (logistic regression or random forest) on lagged returns, moving-average ratios, RSI, volatility and volume to predict whether tomorrow closes higher, then goes long on every predicted up day.",
+                    "params": {
+                      "train_frac": [
+                        0.5,
+                        0.9
+                      ]
+                    }
+                  },
+                  {
+                    "name": "momentum",
+                    "description": "Goes long when the trailing N-day return is above a threshold.",
+                    "params": {
+                      "lookback": [
+                        5,
+                        60
+                      ],
+                      "threshold": [
+                        -0.05,
+                        0.05
+                      ]
+                    }
+                  },
+                  {
+                    "name": "sma_crossover",
+                    "description": "Goes long when the short moving average is above the long one, flat otherwise.",
+                    "params": {
+                      "short_window": [
+                        5,
+                        100
+                      ],
+                      "long_window": [
+                        50,
+                        300
+                      ]
+                    }
+                  }
+                ]
+              }
+            ]
+          ]
+        },
+        {
+          "question_id": "single",
+          "run": 2,
+          "wall_ms": 53836,
+          "stop_reason": "answered",
+          "steps": 2,
+          "tools": [
+            "run_backtest"
+          ],
+          "calls": [
+            {
+              "wall_ms": 15211,
+              "prompt_eval_count": 821,
+              "prompt_eval_ms": 4540,
+              "eval_count": 61,
+              "eval_ms": 10637,
+              "load_ms": 5,
+              "total_ms": 15209,
+              "done_reason": "stop"
+            },
+            {
+              "wall_ms": 38571,
+              "prompt_eval_count": 1256,
+              "prompt_eval_ms": 20364,
+              "eval_count": 93,
+              "eval_ms": 18169,
+              "load_ms": 6,
+              "total_ms": 38569,
+              "done_reason": "stop"
+            }
+          ],
+          "problems": [],
+          "unsupported_numbers": [],
+          "answer": "The max drawdown of the sma_crossover strategy on SPY from 2015-01-01 to 2025-01-01 was -0.3372. This result covers the entire window from 2015-01-01 to 2025-01-01, inclusive of all days in that period. The ticker is SPY.",
+          "tool_results": [
+            [
+              "run_backtest",
+              {
+                "strategy": "sma_crossover",
+                "ticker": "SPY",
+                "start": "2015-01-01",
+                "end": "2025-01-01"
+              },
+              {
+                "job_id": "b0595ce9-ed1e-4af8-b595-50a24db66095",
+                "status": "succeeded",
+                "strategy": "sma_crossover",
+                "strategy_version": 1,
+                "ticker": "SPY",
+                "start": "2015-01-01",
+                "end_exclusive": "2025-01-01",
+                "params": {
+                  "long_window": 200,
+                  "short_window": 50
+                },
+                "cost_bps": 5.0,
+                "sharpe_full_window": 0.6874,
+                "sharpe_ci_full_window": [
+                  0.1803,
+                  1.3295
+                ],
+                "sharpe_out_of_sample": 0.6874,
+                "out_of_sample_from": "2015-01-01",
+                "sharpe_out_of_sample_basis": "Same as sharpe_full_window: this strategy is a fixed rule that learns nothing from the data, so every day of the window is out of sample.",
+                "cagr": 0.0905,
+                "total_return": 1.3752,
+                "annualized_volatility": 0.1405,
+                "max_drawdown": -0.3372,
+                "sortino_ratio": 0.6692,
+                "num_trades": 9.0,
+                "exposure": 0.7397,
+                "turnover": 0.9014,
+                "win_rate": 0.5591,
+                "n_days": 2516
+              }
+            ]
+          ]
+        },
+        {
+          "question_id": "compare",
+          "run": 2,
+          "wall_ms": 108946,
+          "stop_reason": "answered",
+          "steps": 4,
+          "tools": [
+            "list_strategies",
+            "run_backtest",
+            "run_backtest"
+          ],
+          "calls": [
+            {
+              "wall_ms": 4633,
+              "prompt_eval_count": 800,
+              "prompt_eval_ms": 1906,
+              "eval_count": 17,
+              "eval_ms": 2695,
+              "load_ms": 2,
+              "total_ms": 4631,
+              "done_reason": "stop"
+            },
+            {
+              "wall_ms": 25961,
+              "prompt_eval_count": 1100,
+              "prompt_eval_ms": 14855,
+              "eval_count": 59,
+              "eval_ms": 11078,
+              "load_ms": 2,
+              "total_ms": 25960,
+              "done_reason": "stop"
+            },
+            {
+              "wall_ms": 26201,
+              "prompt_eval_count": 1534,
+              "prompt_eval_ms": 16951,
+              "eval_count": 59,
+              "eval_ms": 9209,
+              "load_ms": 4,
+              "total_ms": 26199,
+              "done_reason": "stop"
+            },
+            {
+              "wall_ms": 51680,
+              "prompt_eval_count": 2037,
+              "prompt_eval_ms": 21136,
+              "eval_count": 127,
+              "eval_ms": 30526,
+              "load_ms": 3,
+              "total_ms": 51679,
+              "done_reason": "stop"
+            }
+          ],
+          "problems": [],
+          "unsupported_numbers": [],
+          "answer": "The out-of-sample Sharpe for momentum is 0.8309, covering the entire period from 2015-01-01 to 2025-01-01. For ml_direction, the out-of-sample Sharpe is 0.6222, covering the period from 2021-12-30 to 2025-01-01. Both backtests used SPY as the ticker with a cost of 5 bps. The momentum strategy has a higher out-of-sample Sharpe than ml_direction.",
+          "tool_results": [
+            [
+              "list_strategies",
+              {},
+              {
+                "strategies": [
+                  {
+                    "name": "mean_reversion",
+                    "description": "RSI-based: buys when RSI falls below the oversold line, exits when it rises above overbought, and holds in between.",
+                    "params": {
+                      "period": [
+                        5,
+                        30
+                      ],
+                      "oversold": [
+                        10,
+                        40
+                      ],
+                      "overbought": [
+                        60,
+                        90
+                      ]
+                    }
+                  },
+                  {
+                    "name": "ml_direction",
+                    "description": "Trains a classifier (logistic regression or random forest) on lagged returns, moving-average ratios, RSI, volatility and volume to predict whether tomorrow closes higher, then goes long on every predicted up day.",
+                    "params": {
+                      "train_frac": [
+                        0.5,
+                        0.9
+                      ]
+                    }
+                  },
+                  {
+                    "name": "momentum",
+                    "description": "Goes long when the trailing N-day return is above a threshold.",
+                    "params": {
+                      "lookback": [
+                        5,
+                        60
+                      ],
+                      "threshold": [
+                        -0.05,
+                        0.05
+                      ]
+                    }
+                  },
+                  {
+                    "name": "sma_crossover",
+                    "description": "Goes long when the short moving average is above the long one, flat otherwise.",
+                    "params": {
+                      "short_window": [
+                        5,
+                        100
+                      ],
+                      "long_window": [
+                        50,
+                        300
+                      ]
+                    }
+                  }
+                ]
+              }
+            ],
+            [
+              "run_backtest",
+              {
+                "strategy": "momentum",
+                "ticker": "SPY",
+                "start": "2015-01-01",
+                "end": "2025-01-01"
+              },
+              {
+                "job_id": "fe7c940b-5642-45e3-b995-04f3802bfe8d",
+                "status": "succeeded",
+                "strategy": "momentum",
+                "strategy_version": 1,
+                "ticker": "SPY",
+                "start": "2015-01-01",
+                "end_exclusive": "2025-01-01",
+                "params": {
+                  "lookback": 20,
+                  "threshold": 0.0
+                },
+                "cost_bps": 5.0,
+                "sharpe_full_window": 0.8309,
+                "sharpe_ci_full_window": [
+                  0.3574,
+                  1.326
+                ],
+                "sharpe_out_of_sample": 0.8309,
+                "out_of_sample_from": "2015-01-01",
+                "sharpe_out_of_sample_basis": "Same as sharpe_full_window: this strategy is a fixed rule that learns nothing from the data, so every day of the window is out of sample.",
+                "cagr": 0.0854,
+                "total_return": 1.2656,
+                "annualized_volatility": 0.1053,
+                "max_drawdown": -0.142,
+                "sortino_ratio": 0.8798,
+                "num_trades": 210.0,
+                "exposure": 0.6832,
+                "turnover": 21.0334,
+                "win_rate": 0.5209,
+                "n_days": 2516
+              }
+            ],
+            [
+              "run_backtest",
+              {
+                "strategy": "ml_direction",
+                "ticker": "SPY",
+                "start": "2015-01-01",
+                "end": "2025-01-01"
+              },
+              {
+                "job_id": "3d09b954-9273-469b-8efd-8a1dfd478679",
+                "status": "succeeded",
+                "strategy": "ml_direction",
+                "strategy_version": 2,
+                "ticker": "SPY",
+                "start": "2015-01-01",
+                "end_exclusive": "2025-01-01",
+                "params": {
+                  "train_frac": 0.7
+                },
+                "cost_bps": 5.0,
+                "sharpe_full_window": 0.3408,
+                "sharpe_ci_full_window": [
+                  -0.1131,
+                  0.839
+                ],
+                "sharpe_out_of_sample": 0.6222,
+                "out_of_sample_from": "2021-12-30",
+                "sharpe_out_of_sample_basis": "From 2021-12-30, this strategy's first out-of-sample day, to the end of the window. It learns from the 1761 trading days before 2021-12-30 and holds no position on them, so sharpe_full_window understates it; compare sharpe_out_of_sample. A rule strategy's sharpe_out_of_sample covers its whole window, so the two cover different periods; say so when comparing. The confidence interval covers the full window only.",
+                "cagr": 0.0271,
+                "total_return": 0.3054,
+                "annualized_volatility": 0.0903,
+                "max_drawdown": -0.2017,
+                "sortino_ratio": 0.2687,
+                "num_trades": 93.0,
+                "exposure": 0.2806,
+                "turnover": 9.3148,
+                "win_rate": 0.496,
+                "n_days": 2516
+              }
+            ]
+          ]
+        },
+        {
+          "question_id": "predict",
+          "run": 2,
+          "wall_ms": 45233,
+          "stop_reason": "answered",
+          "steps": 2,
+          "tools": [
+            "list_models"
+          ],
+          "calls": [
+            {
+              "wall_ms": 4399,
+              "prompt_eval_count": 799,
+              "prompt_eval_ms": 1733,
+              "eval_count": 16,
+              "eval_ms": 2638,
+              "load_ms": 2,
+              "total_ms": 4397,
+              "done_reason": "stop"
+            },
+            {
+              "wall_ms": 40809,
+              "prompt_eval_count": 1078,
+              "prompt_eval_ms": 14347,
+              "eval_count": 142,
+              "eval_ms": 26431,
+              "load_ms": 3,
+              "total_ms": 40808,
+              "done_reason": "stop"
+            }
+          ],
+          "problems": [
+            "no successful predict call"
+          ],
+          "unsupported_numbers": [],
+          "answer": "The latest registered model predicts \"the most common daily `rules` regime over the trading days after as_of up to and including the next month end\". As of the date 2024-11-29, it has been tested for a period of 104 months from 2016-04-29 to 2024-11-29. The model's accuracy is 80.77%, which does not exceed the baseline (82.69%) and thus is not considered an improvement over it. This prediction is based on historical data up to that date, with no specific next-month forecast provided in detail.",
+          "tool_results": [
+            [
+              "list_models",
+              {},
+              {
+                "models": [
+                  {
+                    "version": 1,
+                    "target": "regime",
+                    "model_type": "lightgbm",
+                    "predicts": "the most common daily `rules` regime over the trading days after as_of up to and including the next month end",
+                    "out_of_sample": {
+                      "accuracy": 0.8077,
+                      "n_months": 104,
+                      "first_test_decision": "2016-04-29",
+                      "last_test_decision": "2024-11-29"
+                    },
+                    "baseline": {
+                      "name": "rules_regime_lookup",
+                      "accuracy": 0.8269,
+                      "difference": -0.0192,
+                      "beats": false
+                    },
+                    "summary": "Out of sample (104 months, 2016-04-29 to 2024-11-29) this model was right 80.8% of the time; its baseline, rules_regime_lookup, was right 82.7% on the same months. It did not beat that baseline: treat its predictions as an engineering demonstration, not as a forecast better than the baseline."
+                  }
+                ]
+              }
+            ]
+          ]
+        },
+        {
+          "question_id": "multi",
+          "run": 2,
+          "wall_ms": 105242,
+          "stop_reason": "answered",
+          "steps": 4,
+          "tools": [
+            "list_strategies",
+            "run_backtest",
+            "run_backtest"
+          ],
+          "calls": [
+            {
+              "wall_ms": 6580,
+              "prompt_eval_count": 838,
+              "prompt_eval_ms": 4247,
+              "eval_count": 17,
+              "eval_ms": 2307,
+              "load_ms": 2,
+              "total_ms": 6579,
+              "done_reason": "stop"
+            },
+            {
+              "wall_ms": 19795,
+              "prompt_eval_count": 1138,
+              "prompt_eval_ms": 11863,
+              "eval_count": 60,
+              "eval_ms": 7907,
+              "load_ms": 2,
+              "total_ms": 19794,
+              "done_reason": "stop"
+            },
+            {
+              "wall_ms": 25529,
+              "prompt_eval_count": 1581,
+              "prompt_eval_ms": 15909,
+              "eval_count": 61,
+              "eval_ms": 9590,
+              "load_ms": 3,
+              "total_ms": 25528,
+              "done_reason": "stop"
+            },
+            {
+              "wall_ms": 53278,
+              "prompt_eval_count": 2019,
+              "prompt_eval_ms": 17912,
+              "eval_count": 148,
+              "eval_ms": 35344,
+              "load_ms": 2,
+              "total_ms": 53277,
+              "done_reason": "stop"
+            }
+          ],
+          "problems": [],
+          "unsupported_numbers": [],
+          "answer": "mean_reversion had a higher out-of-sample Sharpe of 0.9988 compared to sma_crossover's 0.7796 on SPY from 2010-01-01 to 2020-01-01. The max drawdown for mean_reversion was -0.1612, while sma_crossover had a max drawdown of -0.1934. Both strategies' out-of-sample Sharpe values are based on the entire window from 2010-01-01 to 2020-01-01 because they use fixed rules with no learning from data.",
+          "tool_results": [
+            [
+              "list_strategies",
+              {},
+              {
+                "strategies": [
+                  {
+                    "name": "mean_reversion",
+                    "description": "RSI-based: buys when RSI falls below the oversold line, exits when it rises above overbought, and holds in between.",
+                    "params": {
+                      "period": [
+                        5,
+                        30
+                      ],
+                      "oversold": [
+                        10,
+                        40
+                      ],
+                      "overbought": [
+                        60,
+                        90
+                      ]
+                    }
+                  },
+                  {
+                    "name": "ml_direction",
+                    "description": "Trains a classifier (logistic regression or random forest) on lagged returns, moving-average ratios, RSI, volatility and volume to predict whether tomorrow closes higher, then goes long on every predicted up day.",
+                    "params": {
+                      "train_frac": [
+                        0.5,
+                        0.9
+                      ]
+                    }
+                  },
+                  {
+                    "name": "momentum",
+                    "description": "Goes long when the trailing N-day return is above a threshold.",
+                    "params": {
+                      "lookback": [
+                        5,
+                        60
+                      ],
+                      "threshold": [
+                        -0.05,
+                        0.05
+                      ]
+                    }
+                  },
+                  {
+                    "name": "sma_crossover",
+                    "description": "Goes long when the short moving average is above the long one, flat otherwise.",
+                    "params": {
+                      "short_window": [
+                        5,
+                        100
+                      ],
+                      "long_window": [
+                        50,
+                        300
+                      ]
+                    }
+                  }
+                ]
+              }
+            ],
+            [
+              "run_backtest",
+              {
+                "strategy": "mean_reversion",
+                "ticker": "SPY",
+                "start": "2010-01-01",
+                "end": "2020-01-01"
+              },
+              {
+                "job_id": "36417153-c439-451e-b21a-5c55d35db694",
+                "status": "succeeded",
+                "strategy": "mean_reversion",
+                "strategy_version": 1,
+                "ticker": "SPY",
+                "start": "2010-01-01",
+                "end_exclusive": "2020-01-01",
+                "params": {
+                  "period": 14,
+                  "oversold": 30,
+                  "overbought": 70
+                },
+                "cost_bps": 5.0,
+                "sharpe_full_window": 0.9988,
+                "sharpe_ci_full_window": [
+                  0.5973,
+                  1.4296
+                ],
+                "sharpe_out_of_sample": 0.9988,
+                "out_of_sample_from": "2010-01-01",
+                "sharpe_out_of_sample_basis": "Same as sharpe_full_window: this strategy is a fixed rule that learns nothing from the data, so every day of the window is out of sample.",
+                "cagr": 0.1089,
+                "total_return": 1.806,
+                "annualized_volatility": 0.1095,
+                "max_drawdown": -0.1612,
+                "sortino_ratio": 0.7611,
+                "num_trades": 54.0,
+                "exposure": 0.3152,
+                "turnover": 5.4086,
+                "win_rate": 0.5662,
+                "n_days": 2516
+              }
+            ],
+            [
+              "run_backtest",
+              {
+                "strategy": "sma_crossover",
+                "ticker": "SPY",
+                "start": "2010-01-01",
+                "end": "2020-01-01"
+              },
+              {
+                "job_id": "8255b061-1e16-4b02-81fc-ab5006642a34",
+                "status": "succeeded",
+                "strategy": "sma_crossover",
+                "strategy_version": 1,
+                "ticker": "SPY",
+                "start": "2010-01-01",
+                "end_exclusive": "2020-01-01",
+                "params": {
+                  "long_window": 200,
+                  "short_window": 50
+                },
+                "cost_bps": 5.0,
+                "sharpe_full_window": 0.7796,
+                "sharpe_ci_full_window": [
+                  0.3241,
+                  1.2724
+                ],
+                "sharpe_out_of_sample": 0.7796,
+                "out_of_sample_from": "2010-01-01",
+                "sharpe_out_of_sample_basis": "Same as sharpe_full_window: this strategy is a fixed rule that learns nothing from the data, so every day of the window is out of sample.",
+                "cagr": 0.0874,
+                "total_return": 1.3092,
+                "annualized_volatility": 0.1162,
+                "max_drawdown": -0.1934,
+                "sortino_ratio": 0.8408,
+                "num_trades": 9.0,
+                "exposure": 0.7973,
+                "turnover": 0.9014,
+                "win_rate": 0.5572,
+                "n_days": 2516
+              }
+            ]
+          ]
+        }
+      ]
+    }
+  },
+  "headline": {
+    "compared": "before-warm vs after-warm (both warm: model loaded and the system prompt + tools cached before the first question)",
+    "wall_ms": {
+      "before": {
+        "n": 10,
+        "p50": 82121,
+        "min": 31878,
+        "max": 160737
+      },
+      "after": {
+        "n": 10,
+        "p50": 49855,
+        "min": 19769,
+        "max": 131834
+      }
+    },
+    "wall_ms_by_question": {
+      "lookup": {
+        "before": {
+          "n": 2,
+          "p50": 35142,
+          "min": 31878,
+          "max": 38405
+        },
+        "after": {
+          "n": 2,
+          "p50": 32822,
+          "min": 19769,
+          "max": 45874
+        }
+      },
+      "single": {
+        "before": {
+          "n": 2,
+          "p50": 82121,
+          "min": 77551,
+          "max": 86691
+        },
+        "after": {
+          "n": 2,
+          "p50": 49588,
+          "min": 45340,
+          "max": 53836
+        }
+      },
+      "compare": {
+        "before": {
+          "n": 2,
+          "p50": 140304,
+          "min": 119872,
+          "max": 160737
+        },
+        "after": {
+          "n": 2,
+          "p50": 108611,
+          "min": 108276,
+          "max": 108946
+        }
+      },
+      "predict": {
+        "before": {
+          "n": 2,
+          "p50": 40247,
+          "min": 36757,
+          "max": 43737
+        },
+        "after": {
+          "n": 2,
+          "p50": 41150,
+          "min": 37068,
+          "max": 45233
+        }
+      },
+      "multi": {
+        "before": {
+          "n": 2,
+          "p50": 132308,
+          "min": 126034,
+          "max": 138583
+        },
+        "after": {
+          "n": 2,
+          "p50": 118538,
+          "min": 105242,
+          "max": 131834
+        }
+      }
+    },
+    "per_call_prompt_eval_ms": {
+      "before": {
+        "n": 30,
+        "p50": 18448,
+        "min": 1048,
+        "max": 29920
+      },
+      "after": {
+        "n": 28,
+        "p50": 12747,
+        "min": 915,
+        "max": 25800
+      }
+    },
+    "per_call_eval_ms": {
+      "before": {
+        "n": 30,
+        "p50": 10084,
+        "min": 2089,
+        "max": 53568
+      },
+      "after": {
+        "n": 28,
+        "p50": 10510,
+        "min": 2026,
+        "max": 35344
+      }
+    },
+    "per_call_prompt_tokens": {
+      "before": {
+        "n": 30,
+        "p50": 1589,
+        "min": 1056,
+        "max": 2526
+      },
+      "after": {
+        "n": 28,
+        "p50": 1096,
+        "min": 791,
+        "max": 2037
+      }
+    },
+    "max_prompt_tokens": {
+      "before": 2669,
+      "after": 2167
+    },
+    "checks_passed": {
+      "before": "8/10",
+      "after": "8/10"
+    },
+    "cold_before": {
+      "note": "Model unloaded before every run (Ollama's default keep_alive is 5 minutes). keep_alive 30m avoids this between questions.",
+      "wall_ms": {
+        "n": 10,
+        "p50": 190570,
+        "min": 106472,
+        "max": 314917
+      },
+      "load_ms": {
+        "n": 10,
+        "p50": 33592,
+        "min": 4587,
+        "max": 58204
+      },
+      "first_call_prompt_eval_ms": {
+        "n": 10,
+        "p50": 66698,
+        "min": 46985,
+        "max": 84985
+      }
+    },
+    "prompt_tokens": {
+      "tool_schema_tokens": {
+        "before": 764,
+        "after": 498
+      },
+      "first_call_prompt_tokens": {
+        "before": 1065,
+        "after": 800
+      },
+      "list_strategies_result_tokens": {
+        "before": 495,
+        "after": 273
+      }
+    },
+    "num_ctx_check": {
+      "ctx-4096": {
+        "num_ctx": 4096,
+        "wall_ms": {
+          "n": 5,
+          "p50": 55955,
+          "min": 21504,
+          "max": 127508
+        },
+        "checks_passed": "4/5",
+        "max_prompt_tokens": 2167,
+        "stops": [
+          "answered"
+        ],
+        "tools": {
+          "lookup": [
+            "list_strategies"
+          ],
+          "single": [
+            "run_backtest"
+          ],
+          "compare": [
+            "list_strategies",
+            "run_backtest",
+            "run_backtest"
+          ],
+          "predict": [
+            "list_models"
+          ],
+          "multi": [
+            "list_strategies",
+            "run_backtest",
+            "run_backtest"
+          ]
+        }
+      },
+      "ctx-8192": {
+        "num_ctx": 8192,
+        "wall_ms": {
+          "n": 5,
+          "p50": 54708,
+          "min": 22957,
+          "max": 118024
+        },
+        "checks_passed": "4/5",
+        "max_prompt_tokens": 2167,
+        "stops": [
+          "answered"
+        ],
+        "tools": {
+          "lookup": [
+            "list_strategies"
+          ],
+          "single": [
+            "run_backtest"
+          ],
+          "compare": [
+            "list_strategies",
+            "run_backtest",
+            "run_backtest"
+          ],
+          "predict": [
+            "list_models"
+          ],
+          "multi": [
+            "list_strategies",
+            "run_backtest",
+            "run_backtest"
+          ]
+        }
+      }
+    }
+  }
+}
