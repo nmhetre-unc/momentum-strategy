@@ -15,9 +15,11 @@ Ollama does not fail when a prompt outgrows num_ctx: it silently drops
 the oldest messages, so the model would answer without some of its tool
 results. The loop stops first: before a call, when the previous prompt
 plus its reply plus the new tool results (at a conservative
-CHARS_PER_TOKEN) would leave less than num_predict tokens of room; and
-after one, when Ollama reports a shorter prompt than the call before it
-(the conversation only grows, so a shorter prompt means it dropped some).
+CHARS_PER_TOKEN) would leave less than num_predict tokens of room.
+A prompt that shrinks between calls is not taken as a sign of dropped
+messages: some chat templates (Llama 3.2's) render the tool schemas only
+in a trailing user message, so the prompt legitimately shrinks once a
+tool result follows it.
 
 Every run is traced to its own JSONL file, written as it goes so a run
 that dies part way still leaves its steps:
@@ -191,8 +193,7 @@ class Agent:
         schemas = self.tools.schemas()
         previous: str | None = None
         room = self.llm.num_ctx - int(OPTIONS["num_predict"])
-        last_prompt: int | None = None   # the previous call's prompt tokens
-        used: int | None = None          # ... plus its reply's tokens
+        used: int | None = None          # the previous call's prompt + reply tokens
         new_chars = 0                    # tool results added since that call
 
         for step in range(1, self.max_steps + 1):
@@ -220,15 +221,8 @@ class Agent:
                     "done_reason": reply.done_reason, **reply.usage(),
                     "content": content[:500] or None})
 
-            prompt = reply.prompt_eval_count
-            if prompt is not None and last_prompt is not None and prompt < last_prompt:
-                run.stop_reason = "context_full"
-                run.error = (f"Ollama read a {prompt}-token prompt after a {last_prompt}-token "
-                             f"one: it dropped messages to fit num_ctx={self.llm.num_ctx}")
-                return
-            if prompt is not None:
-                last_prompt = prompt
-                used, new_chars = prompt + (reply.eval_count or 0), 0
+            if reply.prompt_eval_count is not None:
+                used, new_chars = reply.prompt_eval_count + (reply.eval_count or 0), 0
 
             if not calls and reply.done_reason == "length":
                 # Cut off at num_predict: a fragment, often of reasoning

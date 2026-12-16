@@ -295,17 +295,17 @@ def test_context_full_before_a_call_that_would_not_fit(tmp_path, toolbox, servic
     assert trace_lines(run)[-1]["stop_reason"] == "context_full"
 
 
-def test_context_full_when_ollama_drops_messages(tmp_path, toolbox, service):
-    # A shorter prompt than the call before means Ollama cut the
-    # conversation to fit; the reply is not taken as an answer.
+def test_a_prompt_that_shrinks_is_not_context_full(tmp_path, toolbox, service):
+    # Llama 3.2's template renders the tool schemas only in a trailing user
+    # message, so once a tool result follows it the prompt is shorter
+    # (700 -> 607 tokens in the E2 run). That is not dropped messages.
     service.routes["GET /strategies"] = STRATEGIES
-    ollama = FakeOllama(call("list_strategies") | {"counts": {"prompt_eval_count": 3000}},
-                        answer("An answer from a cut-down conversation.")
-                        | {"counts": {"prompt_eval_count": 2100}})
-    run = make_agent(ollama, toolbox, tmp_path).ask("q")
-    assert run.stop_reason == "context_full"
-    assert run.answer is None
-    assert "2100-token prompt after a 3000-token one" in run.error
+    ollama = FakeOllama(call("list_strategies") | {"counts": {"prompt_eval_count": 700}},
+                        answer("ml_direction and sma_crossover.")
+                        | {"counts": {"prompt_eval_count": 607}})
+    run = make_agent(ollama, toolbox, tmp_path).ask("Which strategies?")
+    assert run.stop_reason == "answered", run.error
+    assert run.answer == "ml_direction and sma_crossover."
 
 
 def test_room_left_is_not_context_full(tmp_path, toolbox, service):
