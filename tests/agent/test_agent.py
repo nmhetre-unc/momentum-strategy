@@ -12,7 +12,7 @@ import httpx2
 import pytest
 
 import qbt_agent.__main__ as cli
-from qbt_agent.agent import MAX_STEPS, SYSTEM_PROMPT, Agent, unsupported_numbers
+from qbt_agent.agent import MAX_STEPS, SYSTEM_PROMPT, Agent, rank_backtests, unsupported_numbers
 from qbt_agent.api_client import ApiClient
 from qbt_agent.ollama import OllamaClient
 
@@ -182,7 +182,7 @@ def test_recovers_from_bad_arguments(tmp_path, toolbox, service, rule_run):
     service.routes["POST /backtests"] = {"id": JOB_ID, "status": "queued",
                                          "href": f"/backtests/{JOB_ID}"}
     service.routes[f"GET /backtests/{JOB_ID}"] = rule_run.job()
-    bad = call("run_backtest", strategy="sma_crossover", params={"short_window": "20"},
+    bad = call("run_backtest", strategy="sma_crossover", params={"short_window": "twenty"},
                **BACKTEST)
     good = call("run_backtest", strategy="sma_crossover", params={"short_window": 20},
                 **BACKTEST)
@@ -379,3 +379,127 @@ def test_cli_bad_arguments(argv):
     with pytest.raises(SystemExit) as exc:
         cli.main(argv)
     assert exc.value.code == 2
+
+
+# ---- ranking ----
+
+def bt(strategy, sharpe, **overrides):
+    return {"status": "succeeded", "strategy": strategy, "params": {}, "ticker": "SPY",
+            "start": "2015-01-01", "end_exclusive": "2025-01-01", "cost_bps": 5.0,
+            "sharpe_out_of_sample": sharpe, "out_of_sample_from": "2015-01-01"} | overrides
+
+
+def test_rank_backtests():
+    a, b, c = bt("momentum", 0.83), bt("ml_direction", 0.62), bt("sma_crossover", 0.69)
+    assert rank_backtests(a, [a]) is None
+    ranking = rank_backtests(c, [a, b, c])
+    assert [(e["rank"], e["strategy"]) for e in ranking["ranking_by_sharpe_out_of_sample"]] == [
+        (1, "momentum"), (2, "sma_crossover"), (3, "ml_direction")]
+    assert ranking["highest_sharpe_out_of_sample"] == "momentum"
+    # Only the latest result's ticker, window and cost are ranked together.
+    other = bt("mean_reversion", 2.0, start="2010-01-01")
+    assert rank_backtests(other, [a, b, other]) is None
+    assert rank_backtests(b, [a, b, other])["highest_sharpe_out_of_sample"] == "momentum"
+    # The same strategy and params twice count once.
+    assert rank_backtests(a, [a, a]) is None
+
+
+def test_rank_backtests_ties_variants_and_nulls():
+    a, b = bt("momentum", 0.5), bt("sma_crossover", 0.5)
+    ranking = rank_backtests(b, [a, b])
+    assert [e["rank"] for e in ranking["ranking_by_sharpe_out_of_sample"]] == [1, 1]
+    assert ranking["highest_sharpe_out_of_sample"] == ["momentum", "sma_crossover"]
+    # Two parameter sets of one strategy: the entries say which is which.
+    long = bt("momentum", 0.9, params={"lookback": 60})
+    entries = rank_backtests(long, [a, long])["ranking_by_sharpe_out_of_sample"]
+    assert entries[0]["params"] == {"lookback": 60} and entries[1]["params"] == {}
+    # A learning strategy with no out-of-sample days is listed, not ranked.
+    ml = bt("ml_direction", None, out_of_sample_from=None)
+    ranking = rank_backtests(ml, [a, b, ml])
+    assert ranking["not_ranked"]["strategies"] == ["ml_direction"]
+    assert len(ranking["ranking_by_sharpe_out_of_sample"]) == 2
+
+
+def test_second_backtest_result_carries_the_ranking(tmp_path, toolbox, service, rule_run,
+                                                    ml_run):
+    service.routes["POST /backtests"] = [
+        {"id": JOB_ID, "status": "queued", "href": f"/backtests/{JOB_ID}"},
+        {"id": JOB_2, "status": "queued", "href": f"/backtests/{JOB_2}"}]
+    service.routes[f"GET /backtests/{JOB_ID}"] = rule_run.job()
+    service.routes[f"GET /backtests/{JOB_2}"] = ml_run.job(id=JOB_2)
+    service.routes[f"GET /backtests/{JOB_2}/series"] = ml_run.series()
+    ollama = FakeOllama(call("run_backtest", strategy="sma_crossover", **BACKTEST),
+                        call("run_backtest", strategy="ml_direction", **BACKTEST),
+                        answer("Done."))
+    run = make_agent(ollama, toolbox, tmp_path).ask("Which is higher?")
+    first, second = (json.loads(m["content"]) for m in ollama.tool_messages())
+    assert "ranking_by_sharpe_out_of_sample" not in first
+    ranked = second["ranking_by_sharpe_out_of_sample"]
+    assert {e["strategy"] for e in ranked} == {"sma_crossover", "ml_direction"}
+    best = max((first, second), key=lambda r: r["sharpe_out_of_sample"])
+    assert second["highest_sharpe_out_of_sample"] == best["strategy"]
+    tools = [e for e in trace_lines(run) if e["type"] == "tool"]
+    assert (tools[0]["ranking"], tools[1]["ranking"]) == (None, best["strategy"])
+
+
+def test_prompt_rules_for_forecasts_and_rankings():
+    assert "Any question about a forecast or prediction needs predict" in SYSTEM_PROMPT
+    assert "highest_sharpe_out_of_sample" in SYSTEM_PROMPT
+
+
+# ---- grounding guard ----
+
+TEXT_CALL = 'I will fix it: {"name": "list_strategies", "parameters": {}}'
+
+
+def test_guard_turns_a_text_tool_call_into_a_real_one(tmp_path, toolbox, service):
+    service.routes["GET /strategies"] = STRATEGIES
+    ollama = FakeOllama(answer(TEXT_CALL), call("list_strategies"),
+                        answer("ml_direction and sma_crossover."))
+    run = make_agent(ollama, toolbox, tmp_path).ask("Which strategies?")
+    assert run.stop_reason == "answered"
+    assert run.guard_triggers == [{"step": 1, "reason": "tool_call_as_text", "numbers": []}]
+    # The corrective message followed the model's text reply.
+    sent = ollama.payloads[1]["messages"]
+    assert sent[-2] == {"role": "assistant", "content": TEXT_CALL}
+    assert sent[-1]["role"] == "user" and "Make a real tool call" in sent[-1]["content"]
+    lines = trace_lines(run)
+    assert [e for e in lines if e["type"] == "guard"] == [
+        {"type": "guard", "step": 1, "reason": "tool_call_as_text", "numbers": []}]
+    assert lines[-1]["guard_triggers"] == run.guard_triggers
+
+
+def test_guard_retries_only_once(tmp_path, toolbox):
+    ollama = FakeOllama(answer(TEXT_CALL), answer(TEXT_CALL))
+    run = make_agent(ollama, toolbox, tmp_path).ask("Which strategies?")
+    assert run.stop_reason == "tool_call_as_text"
+    assert run.answer is None
+    assert len(run.guard_triggers) == 1 and len(ollama.payloads) == 2
+
+
+def test_guard_names_unsupported_numbers(tmp_path, toolbox, service):
+    service.routes["GET /models"] = {"models": []}
+    ollama = FakeOllama(call("list_models"), answer("Its accuracy is 0.91 and 0.88."),
+                        answer("No model is registered."))
+    run = make_agent(ollama, toolbox, tmp_path).ask("How accurate is the model?")
+    assert run.stop_reason == "answered" and run.answer == "No model is registered."
+    assert run.unsupported_numbers == []
+    assert run.guard_triggers == [{"step": 2, "reason": "unsupported_numbers",
+                                   "numbers": ["0.91", "0.88"]}]
+    corrective = ollama.payloads[2]["messages"][-1]["content"]
+    assert "0.91, 0.88" in corrective
+
+
+def test_guard_accepts_a_retry_that_still_has_unsupported_numbers(tmp_path, toolbox):
+    ollama = FakeOllama(answer("About 0.91."), answer("Still about 0.91."))
+    run = make_agent(ollama, toolbox, tmp_path).ask("q")
+    assert run.stop_reason == "answered" and run.answer == "Still about 0.91."
+    assert run.unsupported_numbers == ["0.91"]
+    assert len(run.guard_triggers) == 1
+
+
+def test_guard_needs_a_step_left(tmp_path, toolbox):
+    run = make_agent(FakeOllama(answer("About 0.91.")), toolbox, tmp_path,
+                     max_steps=1).ask("q")
+    assert run.stop_reason == "answered" and run.guard_triggers == []
+    assert run.unsupported_numbers == ["0.91"]

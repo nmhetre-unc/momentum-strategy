@@ -9,7 +9,7 @@ import pytest
 
 from qbt.strategies import learns_from_history
 from qbt_agent.sharpe import window_sharpe
-from qbt_agent.tools import TOOL_SPECS, Toolbox
+from qbt_agent.tools import COERCION_SCHEMAS, TOOL_SPECS, Toolbox, coerce_numbers
 from qbt_service.models import REQUEST_MODELS, SERVED_STRATEGIES, parse_request, request_hash
 
 from .conftest import JOB_ID, problem
@@ -135,7 +135,7 @@ def test_run_backtest_times_out_with_the_job_id(toolbox, service, clock, rule_ru
     ({"params": {"short_window": 90, "long_window": 60}},
      "short_window must be less than long_window"),
     ({"start": "2025-01-01", "end": "2015-01-01"}, "start must be before end"),
-    ({"params": {"short_window": "20"}}, "short_window: Input should be a valid integer"),
+    ({"params": {"short_window": "twenty"}}, "short_window: Input should be a valid integer"),
     ({"params": {"short_window": 20.0}}, "short_window: Input should be a valid integer"),
     ({"start": "last year"}, "start: Input should be a valid date"),
     ({"ticker": "SPY; DROP"}, "ticker may contain only"),
@@ -281,6 +281,11 @@ def test_list_models(toolbox, service):
     assert model["baseline"] == {"name": "rules_regime_lookup", "accuracy": 0.805,
                                  "difference": -0.0138, "beats": False}
     assert "v1 regime acc 0.7912 vs rules_regime_lookup 0.805" in outcome.summary
+    # What the model predicts is labelled as its target, not a forecast.
+    assert "predicts" not in model
+    assert model["target_description"] == MODEL["predicts"]
+    assert "not a forecast" in outcome.result["note"]
+    assert "call predict" in outcome.result["note"]
 
 
 def test_list_models_empty(toolbox, service):
@@ -302,13 +307,68 @@ def test_predict(toolbox, service):
     assert outcome.result["prediction"] == "bull"
     assert outcome.result["probabilities"] == {"bear": 0.1, "bull": 0.6235}
     assert outcome.summary == "v1 as of 2024-12-31: bull (0.6235)"
+    assert outcome.result["target_description"] == MODEL["predicts"]
     toolbox.call("predict", {})
     assert service.body(1) == {"version": None}
+    toolbox.call("predict", {"version": "1"})      # a quoted number is coerced
+    assert service.body(2) == {"version": 1}
+
+
+def test_forecast_questions_point_at_predict():
+    assert "call predict for any forecast" in TOOL_SPECS["list_models"]["description"]
+    assert "only tool that forecasts" in TOOL_SPECS["predict"]["description"]
+
+
+def test_run_backtest_schema_names_every_strategys_parameters():
+    params = TOOL_SPECS["run_backtest"]["parameters"]["properties"]["params"]
+    # Described in text, not offered as slots: listed as properties, a small
+    # model filled them in unasked.
+    assert "properties" not in params
+    text = params["description"]
+    for strategy in SERVED_STRATEGIES:
+        model = REQUEST_MODELS[strategy].model_fields["params"].annotation
+        properties = model.model_json_schema()["properties"]
+        assert f"{strategy}: " in text
+        for name, spec in properties.items():
+            assert f"{name} {spec['minimum']} to {spec['maximum']}" in text
+            assert COERCION_SCHEMAS["run_backtest"]["properties"]["params"]["properties"][
+                name]["type"] == spec["type"]
+    assert "Set only values the question states" in text
+
+
+@pytest.mark.parametrize(("arguments", "expected"), [
+    ({"cost_bps": "20"}, {"cost_bps": 20.0}),
+    ({"cost_bps": " 7.5 "}, {"cost_bps": 7.5}),
+    ({"params": {"lookback": "60", "threshold": "-0.02"}},
+     {"params": {"lookback": 60, "threshold": -0.02}}),
+    ({"params": {"lookback": "60.0"}}, {"params": {"lookback": 60}}),
+    ({"params": {"lookback": "60.5"}}, {"params": {"lookback": "60.5"}}),  # not integral
+    ({"params": {"lookback": "sixty"}}, {"params": {"lookback": "sixty"}}),
+    ({"ticker": "5", "start": "2015"}, {"ticker": "5", "start": "2015"}),  # string fields
+    ({"cost_bps": True}, {"cost_bps": True}),
+    ({"unknown": "5"}, {"unknown": "5"}),
+])
+def test_coerce_numbers_only_for_numeric_schema_fields(arguments, expected):
+    coerced = coerce_numbers(arguments, COERCION_SCHEMAS["run_backtest"])
+    assert coerced == expected
+    assert type(coerced.get("cost_bps")) is type(expected.get("cost_bps"))
+
+
+def test_run_backtest_sends_coerced_numbers(toolbox, service, rule_run):
+    service.routes["POST /backtests"] = {"id": JOB_ID, "status": "queued",
+                                         "href": f"/backtests/{JOB_ID}"}
+    service.routes[f"GET /backtests/{JOB_ID}"] = rule_run.job()
+    outcome = toolbox.call("run_backtest", {
+        "strategy": "sma_crossover", "ticker": "SPY", "start": "2018-01-01",
+        "end": "2020-04-21", "cost_bps": "10", "params": {"short_window": "20"}})
+    assert outcome.error is None
+    body = service.body(0)
+    assert body["cost_bps"] == 10.0 and body["params"]["short_window"] == 20
 
 
 @pytest.mark.parametrize(("arguments", "message"), [
     ({"version": 0}, "version: Input should be greater than or equal to 1"),
-    ({"version": "1"}, "version: Input should be a valid integer"),
+    ({"version": "one"}, "version: Input should be a valid integer"),
     ({"model": "x"}, "model: Extra inputs are not permitted"),
 ])
 def test_predict_bad_arguments(toolbox, service, arguments, message):

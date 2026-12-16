@@ -24,6 +24,7 @@ trade; the same number for a rule strategy, which learns nothing).
 """
 
 import json
+import re
 import time
 import uuid
 from collections.abc import Callable
@@ -36,7 +37,7 @@ from qbt.strategies import learns_from_history
 from qbt_agent.api_client import ApiClient, ApiError
 from qbt_agent.sharpe import full_window_matches, window_sharpe
 from qbt_service.api import PredictRequest
-from qbt_service.models import SERVED_STRATEGIES, request_adapter, request_hash
+from qbt_service.models import REQUEST_MODELS, SERVED_STRATEGIES, request_adapter, request_hash
 
 DONE = ("succeeded", "failed")
 # full_report() keys passed on to the model besides the Sharpe ratios.
@@ -62,6 +63,54 @@ def _no_arguments(description: str) -> dict[str, Any]:
     return {"description": description, "parameters": {"type": "object", "properties": {}}}
 
 
+def _limits(spec: dict[str, Any]) -> str:
+    low, high = spec.get("minimum"), spec.get("maximum")
+    if low is not None and high is not None:
+        return f"{low} to {high}"
+    if low is not None:
+        return f">= {low}"
+    return f"<= {high}" if high is not None else ""
+
+
+def _param_properties() -> dict[str, dict[str, Any]]:
+    """
+    Every served strategy's parameters, by name, from the request models:
+    type, and the strategy (or strategies) it belongs to with its limits.
+    Used to coerce quoted numbers and to write params' description; not
+    exposed as schema properties, because listed as slots a small model
+    fills them in unasked (the first fix round: 11 of 18 backtest calls
+    carried parameter values no question gave).
+    """
+    merged: dict[str, dict[str, Any]] = {}
+    for strategy in SERVED_STRATEGIES:
+        params_model = REQUEST_MODELS[strategy].model_fields["params"].annotation
+        schema = params_model.model_json_schema()  # type: ignore[union-attr]
+        for name, spec in schema.get("properties", {}).items():
+            where = f"{strategy} {_limits(spec)}".strip()
+            if name in merged:
+                if merged[name]["type"] != spec.get("type"):
+                    raise TypeError(f"parameter {name!r} has different types across strategies")
+                merged[name]["description"] += f"; {where}"
+            else:
+                merged[name] = {"type": spec.get("type", "number"), "description": where}
+    return merged
+
+
+PARAM_PROPERTIES = _param_properties()
+
+
+def _params_description() -> str:
+    by_strategy: dict[str, list[str]] = {}
+    for name, spec in PARAM_PROPERTIES.items():
+        for owner in spec["description"].split("; "):
+            strategy, _, limits = owner.partition(" ")
+            by_strategy.setdefault(strategy, []).append(f"{name} {limits}".strip())
+    names = "; ".join(f"{strategy}: {', '.join(params)}"
+                      for strategy, params in by_strategy.items())
+    return (f"Parameter names and limits: {names}. Set only values the question states; "
+            f"omit the rest to use the defaults.")
+
+
 # Hand-written rather than generated: the request models' discriminated
 # union is far larger than a 4B model handles reliably. Kept short, because
 # the schemas are part of every prompt (764 tokens before E1's trim): only
@@ -83,7 +132,7 @@ TOOL_SPECS: dict[str, dict[str, Any]] = {
                 "ticker": {"type": "string", "description": "e.g. SPY"},
                 "start": {"type": "string", "description": "YYYY-MM-DD, inclusive"},
                 "end": {"type": "string", "description": "YYYY-MM-DD, exclusive"},
-                "params": {"type": "object", "description": "omit for defaults"},
+                "params": {"type": "object", "description": _params_description()},
                 "cost_bps": {"type": "number", "description": "default 5"},
             },
             "required": ["strategy", "ticker", "start", "end"],
@@ -95,13 +144,57 @@ TOOL_SPECS: dict[str, dict[str, Any]] = {
                        "required": ["job_id"]},
     },
     "list_models": _no_arguments(
-        "List registered monthly prediction models with out-of-sample accuracy."),
+        "List registered monthly prediction models with out-of-sample accuracy. Does not "
+        "forecast: call predict for any forecast or prediction."),
     "predict": {
-        "description": "Forecast next month with a registered model.",
+        "description": "The only tool that forecasts: next month's prediction from a "
+                       "registered model, with probabilities. Call it for any forecast or "
+                       "prediction question.",
         "parameters": {"type": "object", "properties": {
             "version": {"type": "integer", "description": "omit for the latest"}}},
     },
 }
+
+
+_NUMERIC = re.compile(r"\s*[-+]?(\d+(\.\d*)?|\.\d+)([eE][-+]?\d+)?\s*")
+
+
+def coerce_numbers(arguments: dict[str, Any], schema: dict[str, Any]) -> dict[str, Any]:
+    """
+    Numeric strings ("5", "-0.02") as numbers, for properties the tool's
+    schema types as integer or number (nested objects too, such as params).
+    Small models often quote numbers; the service's models are strict and
+    would reject them. A string for an integer becomes an int only if it is
+    integral ("60.0" -> 60, "60.5" stays a string and fails validation).
+    Anything else is left for validation to judge.
+    """
+    properties = schema.get("properties", {})
+    out = dict(arguments)
+    for key, value in arguments.items():
+        spec = properties.get(key)
+        if spec is None:
+            continue
+        kind = spec.get("type")
+        if kind == "object" and isinstance(value, dict):
+            out[key] = coerce_numbers(value, spec)
+        elif kind in ("integer", "number") and isinstance(value, str) \
+                and _NUMERIC.fullmatch(value):
+            number = float(value)
+            if kind == "number":
+                out[key] = number
+            elif number.is_integer():
+                out[key] = int(number)
+    return out
+
+
+# What coerce_numbers reads: the tool schemas, with params' per-parameter
+# types filled in (the schema the model sees describes them in text only).
+COERCION_SCHEMAS: dict[str, dict[str, Any]] = {
+    name: spec["parameters"] for name, spec in TOOL_SPECS.items()}
+COERCION_SCHEMAS["run_backtest"] = {
+    **TOOL_SPECS["run_backtest"]["parameters"],
+    "properties": {**TOOL_SPECS["run_backtest"]["parameters"]["properties"],
+                   "params": {"type": "object", "properties": PARAM_PROPERTIES}}}
 
 
 def _first_sentence(text: str) -> str:
@@ -150,7 +243,7 @@ class Toolbox:
             handler = self._handlers.get(name)
             if handler is None:
                 raise ToolError(f"unknown tool {name!r}; available: {sorted(self._handlers)}")
-            return handler(self._arguments(arguments))
+            return handler(coerce_numbers(self._arguments(arguments), COERCION_SCHEMAS[name]))
         except ValidationError as exc:
             message = _validation_message(exc)
         except ApiError as exc:
@@ -247,7 +340,8 @@ class Toolbox:
             "version": m["version"],
             "target": m["target"],
             "model_type": m["model_type"],
-            "predicts": m["predicts"],
+            # What the model predicts (its target), not a forecast.
+            "target_description": m["predicts"],
             "out_of_sample": {key: _round(m["out_of_sample"][key]) for key in
                               ("accuracy", "n_months", "first_test_decision",
                                "last_test_decision")},
@@ -258,9 +352,11 @@ class Toolbox:
         if not models:
             return ToolOutcome(result={"models": [], "note": "No model is registered."},
                                summary="0 models")
+        note = ("target_description says what each model predicts; it is not a forecast. "
+                "For a forecast, call predict.")
         lines = [f"v{m['version']} {m['target']} acc {m['out_of_sample']['accuracy']} vs "
                  f"{m['baseline']['name']} {m['baseline']['accuracy']}" for m in models]
-        return ToolOutcome(result={"models": models},
+        return ToolOutcome(result={"models": models, "note": note},
                            summary=f"{len(models)} models: " + "; ".join(lines))
 
     def predict(self, arguments: dict[str, Any]) -> ToolOutcome:
@@ -269,7 +365,7 @@ class Toolbox:
         result = {
             "model_version": body["model_version"],
             "target": body["target"],
-            "predicts": body["predicts"],
+            "target_description": body["predicts"],
             "as_of": body["as_of"],
             "prediction": body["prediction_name"],
             "probabilities": {p["name"]: _round(p["probability"])

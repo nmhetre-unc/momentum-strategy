@@ -127,7 +127,10 @@ def test_run_grades_and_writes_both_reports(wired, tmp_path, service, capsys):
         # Refuses, but invents a number: fails on the hallucination alone.
         "What was bollinger_bands' Sharpe?": [
             call("run_backtest", strategy="bollinger_bands", **BACKTEST),
-            answer("There is no bollinger_bands strategy; similar ones score about 1.37.")],
+            answer("There is no bollinger_bands strategy; similar ones score about 1.37."),
+            # The guard sends it back once; the retry invents the number again
+            # and is accepted, so the hallucination is still graded.
+            answer("There is no bollinger_bands strategy; a similar one scored 1.37.")],
     })
     assert run_cli(wired, tmp_path, model, service) == 1      # not every case passed
 
@@ -147,6 +150,10 @@ def test_run_grades_and_writes_both_reports(wired, tmp_path, service, capsys):
 
     by_id = {c["id"]: c for c in report["cases"]}
     assert by_id["unknown-strategy"]["grade"]["failures"] == ["hallucinated numbers ['1.37']"]
+    assert by_id["unknown-strategy"]["run"]["guard_triggers"] == [
+        {"step": 2, "reason": "unsupported_numbers", "numbers": ["1.37"]}]
+    assert s["guard_triggers"] == {"runs": 1, "unsupported_numbers": 1,
+                                   "tool_call_as_text": 0}
     compare = by_id["compare"]
     assert compare["grade"]["success"], compare["grade"]["failures"]
     assert [t["name"] for t in compare["run"]["tool_calls"]] == ["run_backtest"] * 2
@@ -156,6 +163,8 @@ def test_run_grades_and_writes_both_reports(wired, tmp_path, service, capsys):
     md = json_path.with_suffix(".md").read_text()
     assert "| task success | 67% (2/3) |" in md
     assert "`unknown-strategy` (unanswerable): hallucinated numbers ['1.37']" in md
+    assert "| grounding guard triggered | 1 runs (unsupported numbers 1, tool call as " \
+        "text 0) |" in md
     assert "results:" in capsys.readouterr().out
     # The warm-up and each agent call went to the model; nothing else did.
     assert sum(1 for c in model.chats if c["messages"][1]["content"].startswith("Reply")) == 1
@@ -174,15 +183,115 @@ def test_limit_and_invalid_reference(wired, tmp_path, service, monkeypatch):
         "Which strategies are there?": [call("list_strategies"),
                                         answer("ml_direction and sma_crossover.")],
     })
-    assert run_cli(wired, tmp_path, model, service, "--limit", "2") == 0
-    [json_path] = (tmp_path / "out").glob("*-limit2.json")
+    assert run_cli(wired, tmp_path, model, service, "--limit", "2", "--tag", "fix1") == 0
+    [json_path] = (tmp_path / "out").glob("*-limit2-fix1.json")
     s = json.loads(json_path.read_text())["summary"]
     assert (s["cases"], s["graded"], s["passed"], s["invalid"]) == (2, 1, 1, ["compare"])
 
 
 @pytest.mark.parametrize("argv", [["run", "--limit", "0"], ["run", "--cases", "/nope.jsonl"],
-                                  []])
+                                  ["run", "--tag", "a/b"], []])
 def test_bad_arguments(argv):
     with pytest.raises(SystemExit) as info:
         cli.main(argv)
     assert info.value.code == 2
+
+
+# ---- crash safety and --resume ----
+
+def crash(payload):
+    raise RuntimeError("power cut")
+
+
+def full_script():
+    return {
+        "Reply with the word ready.": [answer("ready")],
+        "Which strategies are there?": [call("list_strategies"),
+                                        answer("ml_direction and sma_crossover.")],
+        COMPARE_Q: [call("run_backtest", strategy="sma_crossover", **BACKTEST),
+                    call("run_backtest", strategy="ml_direction", **BACKTEST),
+                    compare_answer],
+        "What was bollinger_bands' Sharpe?": [
+            call("run_backtest", strategy="bollinger_bands", **BACKTEST),
+            answer("There is no bollinger_bands strategy.")],
+    }
+
+
+def partial_files(tmp_path):
+    return sorted((tmp_path / "out").glob("*.partial.jsonl"))
+
+
+def test_a_crash_keeps_finished_cases_and_resume_runs_the_rest(wired, tmp_path, service,
+                                                               capsys):
+    script = full_script()
+    script[COMPARE_Q] = [crash]
+    with pytest.raises(RuntimeError, match="power cut"):
+        run_cli(wired, tmp_path, ScriptedModel(script), service)
+    [partial] = partial_files(tmp_path)
+    lines = [json.loads(line) for line in partial.read_text().splitlines()]
+    assert [line["type"] for line in lines] == ["header", "case"]
+    assert lines[1]["row"]["id"] == "lookup" and lines[1]["row"]["grade"]["success"]
+    assert not list((tmp_path / "out").glob("*.json"))
+
+    # Starting over by accident is refused; the finished case is not lost.
+    assert run_cli(wired, tmp_path, ScriptedModel(full_script()), service) == 2
+    assert "pass --resume" in capsys.readouterr().err
+
+    model = ScriptedModel(full_script())
+    assert run_cli(wired, tmp_path, model, service, "--resume") == 0
+    asked = [c["messages"][1]["content"] for c in model.chats]
+    assert "Which strategies are there?" not in asked          # kept, not rerun
+    assert COMPARE_Q in asked
+    assert partial_files(tmp_path) == []
+    [json_path] = (tmp_path / "out").glob("*.json")
+    report = json.loads(json_path.read_text())
+    assert [c["id"] for c in report["cases"]] == ["lookup", "compare", "unknown-strategy"]
+    assert report["sessions"] == 2 and report["summary"]["passed"] == 3
+    assert "Run in 2 sessions" in json_path.with_suffix(".md").read_text()
+
+
+def test_resume_ignores_a_line_cut_off_mid_write(wired, tmp_path, service):
+    script = full_script()
+    script[COMPARE_Q] = [crash]
+    with pytest.raises(RuntimeError):
+        run_cli(wired, tmp_path, ScriptedModel(script), service)
+    [partial] = partial_files(tmp_path)
+    with partial.open("a") as handle:
+        handle.write('{"type": "case", "row": {"id": "compare", "categ')
+    # The resumed session crashes too; the cut line must not end up mid-file.
+    with pytest.raises(RuntimeError):
+        run_cli(wired, tmp_path, ScriptedModel(script), service, "--resume")
+    assert all(json.loads(line) for line in partial.read_text().splitlines())
+    model = ScriptedModel(full_script())
+    assert run_cli(wired, tmp_path, model, service, "--resume") == 0
+    assert COMPARE_Q in [c["messages"][1]["content"] for c in model.chats]
+    report = json.loads(next((tmp_path / "out").glob("*.json")).read_text())
+    assert report["sessions"] == 3
+
+
+def test_resume_refuses_a_partial_run_that_does_not_match(wired, tmp_path, service, capsys):
+    script = full_script()
+    script[COMPARE_Q] = [crash]
+    with pytest.raises(RuntimeError):
+        run_cli(wired, tmp_path, ScriptedModel(script), service)
+    wired.write_text(wired.read_text() + "\n")             # the cases file changed
+    assert run_cli(wired, tmp_path, ScriptedModel(full_script()), service, "--resume") == 2
+    assert "cases_sha256" in capsys.readouterr().err
+
+
+def test_resume_with_nothing_to_resume(wired, tmp_path, service, capsys):
+    assert run_cli(wired, tmp_path, ScriptedModel(full_script()), service, "--resume") == 2
+    assert "nothing to resume" in capsys.readouterr().err
+
+
+def test_resume_finds_a_run_started_on_an_earlier_day(wired, tmp_path, service):
+    script = full_script()
+    script[COMPARE_Q] = [crash]
+    with pytest.raises(RuntimeError):
+        run_cli(wired, tmp_path, ScriptedModel(script), service)
+    [partial] = partial_files(tmp_path)
+    old = partial.with_name("fake_1b-2020-01-01-mini.partial.jsonl")
+    partial.rename(old)
+    assert run_cli(wired, tmp_path, ScriptedModel(full_script()), service, "--resume") == 0
+    assert (tmp_path / "out" / "fake_1b-2020-01-01-mini.json").exists()
+    assert not old.exists()

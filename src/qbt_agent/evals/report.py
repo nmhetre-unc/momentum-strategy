@@ -9,6 +9,8 @@ Metrics over graded cases, and the markdown summary.
   hallucinated_answer_rate answers quoting a number found in no tool result / answers
   hallucinated_numbers     how many such numbers, in all
   steps, latency_ms        p50 and p95 (and mean steps)
+  guard_triggers           runs where the agent's grounding guard sent a corrective
+                           message, and its triggers by reason
   tokens                   per case: prompt tokens summed over its model calls (Ollama counts
                            the cached prefix too) and generated tokens
 
@@ -33,6 +35,15 @@ def percentile(values: list[float], q: float) -> float | None:
 
 def _rate(numerator: int, denominator: int) -> float | None:
     return None if denominator == 0 else round(numerator / denominator, 4)
+
+
+def _guard_counts(graded: list[dict[str, Any]]) -> dict[str, int]:
+    """Runs where the grounding guard fired, and its triggers by reason."""
+    triggers = [t for r in graded for t in r["run"].get("guard_triggers") or []]
+    reasons = Counter(t["reason"] for t in triggers)
+    return {"runs": sum(1 for r in graded if r["run"].get("guard_triggers")),
+            "unsupported_numbers": reasons["unsupported_numbers"],
+            "tool_call_as_text": reasons["tool_call_as_text"]}
 
 
 def summarize(results: list[dict[str, Any]]) -> dict[str, Any]:
@@ -79,6 +90,7 @@ def summarize(results: list[dict[str, Any]]) -> dict[str, Any]:
             "generated_mean": round(statistics.fmean(eval_tokens)) if eval_tokens else None,
         },
         "stop_reasons": dict(Counter(r["run"]["stop_reason"] for r in graded)),
+        "guard_triggers": _guard_counts(graded),
         "by_category": by_category,
     }
 
@@ -102,6 +114,8 @@ def markdown(report: dict[str, Any]) -> str:
         + f". Ollama {env.get('ollama_version') or '?'}, num_ctx {env['num_ctx']}, "
           f"commit {env['git_commit']}.",
         "",
+        *([f"Run in {report['sessions']} sessions (resumed after an interruption); each "
+           f"session began with a warm-up call.\n"] if report.get("sessions", 1) > 1 else []),
         *[f"Regraded {r['at'][:10]} without a rerun: {r['reason']}. Changed: "
           f"{', '.join(r['changed']) or 'none'}.\n" for r in report.get("regraded", [])],
         "| metric | value |",
@@ -118,6 +132,9 @@ def markdown(report: dict[str, Any]) -> str:
         f"{_seconds(s['latency_ms']['p95'])} |",
         f"| tokens per case, prompt / generated (mean) | "
         f"{s['tokens_per_case']['prompt_mean']} / {s['tokens_per_case']['generated_mean']} |",
+        f"| grounding guard triggered | {s['guard_triggers']['runs']} runs (unsupported "
+        f"numbers {s['guard_triggers']['unsupported_numbers']}, tool call as text "
+        f"{s['guard_triggers']['tool_call_as_text']}) |",
         f"| stop reasons | {', '.join(f'{k} {v}' for k, v in sorted(s['stop_reasons'].items()))} |",
         "",
         "| category | passed |",

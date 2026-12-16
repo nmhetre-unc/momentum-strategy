@@ -15,6 +15,7 @@ is not a cold load (see results/agent/latency.json).
 
 import hashlib
 import json
+import os
 import re
 import subprocess
 import time
@@ -103,6 +104,7 @@ def _run_dict(record: RunRecord, run: AgentRun) -> dict[str, Any]:
         "prompt_tokens": sum(m.get("prompt_eval_count") or 0 for m in record.model_calls),
         "eval_tokens": sum(m.get("eval_count") or 0 for m in record.model_calls),
         "tool_calls": [asdict(c) for c in record.tool_calls],
+        "guard_triggers": run.guard_triggers,
         "trace_path": str(run.trace_path),
     }
 
@@ -133,18 +135,107 @@ def _ollama_info(http: httpx2.Client, model: str) -> dict[str, Any]:
     return info
 
 
+PARTIAL_SUFFIX = ".partial.jsonl"
+
+
+class ResumeError(Exception):
+    """A partial run is in the way, missing, or does not match this run."""
+
+
+def partial_path(out_dir: Path, stem: str) -> Path:
+    return out_dir / f"{stem}{PARTIAL_SUFFIX}"
+
+
+def load_partial(path: Path) -> tuple[dict[str, Any], list[dict[str, Any]], int]:
+    """
+    The partial file's header, its finished case rows, and how many
+    sessions wrote it. A last line cut off mid-write (a crash) is ignored,
+    so that case runs again; damage anywhere else is an error.
+    """
+    lines = path.read_text(encoding="utf-8").splitlines()
+    entries = []
+    for number, line in enumerate(lines, start=1):
+        try:
+            entries.append(json.loads(line))
+        except ValueError:
+            if number == len(lines):
+                break
+            raise ResumeError(f"{path}:{number} is not valid JSON") from None
+    if not entries or entries[0].get("type") != "header":
+        raise ResumeError(f"{path} has no header line")
+    rows = [e["row"] for e in entries if e.get("type") == "case"]
+    sessions = 1 + sum(1 for e in entries if e.get("type") == "resume")
+    return entries[0], rows, sessions
+
+
+def _trim_cut_line(path: Path) -> None:
+    """Drops a last line cut off mid-write, so new lines start on a line of their own."""
+    data = path.read_bytes()
+    if data and not data.endswith(b"\n"):
+        path.write_bytes(data[:data.rfind(b"\n") + 1])
+
+
+def _append(handle: Any, entry: dict[str, Any]) -> None:
+    """One line, on disk before the next case starts."""
+    handle.write(json.dumps(entry, default=str) + "\n")
+    handle.flush()
+    os.fsync(handle.fileno())
+
+
 def run_evals(cases: list[Case], *, model: str, settings: AgentSettings, cases_file: Path,
-              out_dir: Path, stem: str,
+              out_dir: Path, stem: str, resume: bool = False,
               ollama_transport: httpx2.BaseTransport | None = None,
               api_transport: httpx2.BaseTransport | None = None,
               progress: bool = True) -> tuple[dict[str, Any], Path, Path]:
-    """Runs and grades `cases`; writes <stem>.json and <stem>.md under out_dir."""
-    started_at = datetime.now(UTC)
+    """
+    Runs and grades `cases`; writes <stem>.json and <stem>.md under out_dir.
+
+    Each finished case is appended to <stem>.partial.jsonl at once, so a
+    crash loses at most the case in progress. With `resume`, the cases
+    already in that file are kept and skipped; it must have been written
+    for the same model, cases file, num_ctx and commit. The partial file
+    is removed once the full report is written.
+    """
+    out_dir.mkdir(parents=True, exist_ok=True)
+    partial = partial_path(out_dir, stem)
+    cases_sha256 = hashlib.sha256(cases_file.read_bytes()).hexdigest()
+    expected = {"model": model, "cases_sha256": cases_sha256, "num_ctx": settings.num_ctx,
+                "git_commit": _git_commit()}
+    done: list[dict[str, Any]] = []
+    sessions = 1
+    if partial.exists():
+        if not resume:
+            raise ResumeError(f"{partial} exists from an unfinished run: pass --resume to "
+                              f"continue it, or delete it to start over")
+        header, done, sessions = load_partial(partial)
+        _trim_cut_line(partial)
+        mismatched = {k: (header.get(k), v) for k, v in expected.items() if header.get(k) != v}
+        if mismatched:
+            details = "; ".join(f"{k}: was {a!r}, now {b!r}" for k, (a, b) in mismatched.items())
+            raise ResumeError(f"cannot resume {partial}: {details}")
+        sessions += 1
+    elif resume:
+        raise ResumeError(f"nothing to resume: {partial} does not exist")
+    else:
+        header = {"type": "header", **expected,
+                  "started_at": datetime.now(UTC).isoformat(timespec="seconds"),
+                  "cases_file": str(cases_file), "keep_alive": settings.keep_alive}
+        with partial.open("a", encoding="utf-8") as handle:
+            _append(handle, header)
+
+    done_ids = {row["id"] for row in done}
+    remaining = [case for case in cases if case.id not in done_ids]
+    rows: dict[str, dict[str, Any]] = {row["id"]: row for row in done}
+    if progress and done:
+        print(f"resuming {partial.name}: {len(done)} cases done, {len(remaining)} to run",
+              flush=True)
+
     llm = OllamaClient(settings.ollama_url, model, timeout=settings.ollama_timeout_seconds,
                        num_ctx=settings.num_ctx, keep_alive=settings.keep_alive,
                        transport=ollama_transport)
     meta = httpx2.Client(base_url=settings.ollama_url, transport=ollama_transport, timeout=30)
     api = ApiClient(settings.api_url, transport=api_transport)
+    warmup_ms = None
     try:
         tools = RecordingToolbox(api, backtest_timeout_seconds=settings.backtest_timeout_seconds,
                                  poll_seconds=settings.poll_seconds)
@@ -155,57 +246,67 @@ def run_evals(cases: list[Case], *, model: str, settings: AgentSettings, cases_f
                       api_url=settings.api_url)
         info = _ollama_info(meta, model)
 
-        warm = time.perf_counter()
-        llm.chat([{"role": "system", "content": SYSTEM_PROMPT},
-                  {"role": "user", "content": "Reply with the word ready."}], Toolbox.schemas())
-        warmup_ms = round((time.perf_counter() - warm) * 1000)
+        with partial.open("a", encoding="utf-8") as handle:
+            if sessions > 1:
+                _append(handle, {"type": "resume",
+                                 "at": datetime.now(UTC).isoformat(timespec="seconds")})
+            if remaining:
+                warm = time.perf_counter()
+                llm.chat([{"role": "system", "content": SYSTEM_PROMPT},
+                          {"role": "user", "content": "Reply with the word ready."}],
+                         Toolbox.schemas())
+                warmup_ms = round((time.perf_counter() - warm) * 1000)
 
-        results: list[dict[str, Any]] = []
-        for number, case in enumerate(cases, start=1):
-            row: dict[str, Any] = {"id": case.id, "category": case.category,
-                                   "question": case.question}
-            refs, invalid = references.for_case(case)
-            row["references"] = refs
-            if invalid:
-                row["invalid"] = invalid
-                results.append(row)
-                if progress:
-                    print(f"[{number}/{len(cases)}] {case.id}: INVALID ({invalid})", flush=True)
-                continue
-            tools.calls.clear()
-            run = agent.ask(case.question)
-            record = record_of(run, tools.calls)
-            graded = grade(case, refs, record)
-            row["run"] = _run_dict(record, run)
-            row["grade"] = graded.as_dict()
-            results.append(row)
-            if progress:
-                verdict = "pass" if graded.success else "FAIL: " + "; ".join(graded.failures)
-                print(f"[{number}/{len(cases)}] {case.id}: {record.latency_ms / 1000:.1f} s, "
-                      f"{record.stop_reason}, tools "
-                      f"{[c.name for c in record.tool_calls]} -> {verdict}", flush=True)
+            for case in remaining:
+                number = cases.index(case) + 1
+                row: dict[str, Any] = {"id": case.id, "category": case.category,
+                                       "question": case.question}
+                refs, invalid = references.for_case(case)
+                row["references"] = refs
+                if invalid:
+                    row["invalid"] = invalid
+                    if progress:
+                        print(f"[{number}/{len(cases)}] {case.id}: INVALID ({invalid})",
+                              flush=True)
+                else:
+                    tools.calls.clear()
+                    run = agent.ask(case.question)
+                    record = record_of(run, tools.calls)
+                    graded = grade(case, refs, record)
+                    row["run"] = _run_dict(record, run)
+                    row["grade"] = graded.as_dict()
+                    if progress:
+                        verdict = ("pass" if graded.success
+                                   else "FAIL: " + "; ".join(graded.failures))
+                        print(f"[{number}/{len(cases)}] {case.id}: "
+                              f"{record.latency_ms / 1000:.1f} s, {record.stop_reason}, tools "
+                              f"{[c.name for c in record.tool_calls]} -> {verdict}", flush=True)
+                rows[case.id] = row
+                _append(handle, {"type": "case", "row": row})
     finally:
         llm.close()
         meta.close()
         api.close()
 
+    results = [rows[case.id] for case in cases if case.id in rows]
     report: dict[str, Any] = {
-        "date": started_at.date().isoformat(),
-        "started_at": started_at.isoformat(timespec="seconds"),
+        "date": header["started_at"][:10],
+        "started_at": header["started_at"],
         "finished_at": datetime.now(UTC).isoformat(timespec="seconds"),
+        "sessions": sessions,
         "environment": {
             "model": model, **info,
             "num_ctx": settings.num_ctx, "keep_alive": settings.keep_alive,
-            "api_url": settings.api_url, "git_commit": _git_commit(),
-            "cases_file": str(cases_file),
-            "cases_sha256": hashlib.sha256(cases_file.read_bytes()).hexdigest(),
+            "api_url": settings.api_url, "git_commit": expected["git_commit"],
+            "cases_file": str(cases_file), "cases_sha256": cases_sha256,
+            # The last session's warm-up call (None if it had nothing left to run).
             "warmup_ms": warmup_ms,
         },
         "summary": summarize(results),
         "cases": results,
     }
-    out_dir.mkdir(parents=True, exist_ok=True)
     json_path, md_path = out_dir / f"{stem}.json", out_dir / f"{stem}.md"
     json_path.write_text(json.dumps(report, indent=2, default=str) + "\n", encoding="utf-8")
     md_path.write_text(markdown(report), encoding="utf-8")
+    partial.unlink()
     return report, json_path, md_path
