@@ -39,8 +39,13 @@ Sharpe ratios following Bailey & López de Prado (2014).
   same Compose stack. Its first load is 90.4 kB gzipped (203.4 kB before
   code splitting), and a results page draws its first chart in a median
   559 ms. See [Dashboard](#dashboard).
-- 773 Python tests at 94% line coverage (91% for the engine, 98% for the
-  service), plus 122 unit tests and 4 browser end-to-end tests for the
+- A research agent that answers questions by calling the service through
+  a 4B model running locally on the CPU, with a 30-case eval graded
+  without an LLM judge: 26/30 after one fix round (23/30 before), no
+  answer with a hallucinated number, about 50 s a question. Forecast
+  questions still fail 2 of 3. See [Research agent](#research-agent).
+- 972 Python tests at 95% line coverage (91% for the engine, 98% for the
+  service, 97% for the agent), plus 122 unit tests and 4 browser end-to-end tests for the
   dashboard ([`results/tests.json`](results/tests.json)). CI runs on every push: it builds the C++
   extension, runs the suite against Postgres with coverage gates, runs an
   end-to-end test of the Compose stack, and runs the dashboard's checks and
@@ -1120,6 +1125,157 @@ engineering demonstration ([Model serving](#model-serving)):
   errors, every prediction logged once
   ([`bench/results/service/predict.json`](bench/results/service/predict.json)).
 
+## Research agent
+
+`src/qbt_agent` answers research questions in plain English, such as
+"Which had the higher out-of-sample Sharpe on SPY since 2015, momentum or
+ml_direction?", by calling the backtest service through a small model
+running locally in [Ollama](https://ollama.com) on the CPU. Free local
+models only, no paid API. It is measured like the rest of the project:
+an eval of 30 cases with deterministic graders, before and after each
+change. The short version: the default model gets 26 of 30 right, takes
+about 50 s a question, and still fails to forecast when asked for the
+latest model's forecast.
+
+### What it does
+
+- **Five tools** over the service's HTTP API: `list_strategies`,
+  `run_backtest` (submits a job and polls it), `get_backtest`,
+  `list_models` and `predict`. The API reports only a full-window Sharpe,
+  so the tool wrapper fetches the equity series and computes the
+  out-of-sample Sharpe with the engine's own Sharpe function. Both are
+  returned, labelled.
+- **Arguments are validated by the service's own request models**,
+  strictly (unknown fields are rejected), and an error goes back to the
+  model to fix. The one leniency: a quoted number (`"20"`) in a numeric
+  field is converted first.
+- **The agent, not the model, picks winners.** After two or more
+  comparable backtests (same ticker, window and costs), it ranks them by
+  out-of-sample Sharpe and adds the winner to the tool result. A 4B
+  model copies a name reliably; it doesn't compare two decimals
+  reliably.
+- **A grounding guard.** Before accepting an answer, the agent checks it
+  for numbers that appear in no tool result, and for a tool call written
+  as text. Either gives the model one corrective retry. Numbers that
+  survive the retry are kept, and counted as hallucinated by the eval.
+- **Hard stops** rather than loops: 8 steps at most, an identical
+  repeated call, a reply cut off, a prompt about to overflow the
+  context. Every run appends a JSONL trace (each model call with
+  Ollama's timings, each tool call, each guard trigger) under
+  `results/agent/traces/`.
+
+### Run it
+
+```bash
+pip install -e ".[agent]"                # the agent needs only the [api] extra
+docker compose up -d --build --wait      # the service on :8000
+docker compose run --rm ingest SPY --start 2008-01-01 --end 2025-01-01
+docker compose run --rm train  SPY --start 2008-01-01 --end 2025-01-01   # a model for predict
+ollama pull qwen3:4b-instruct-2507-q4_K_M
+
+python -m qbt_agent ask "Which had the higher out-of-sample Sharpe on SPY since 2015, momentum or ml_direction?"
+python -m qbt_agent.evals run --model qwen3:4b-instruct-2507-q4_K_M     # 30 cases, ~30 min on CPU
+```
+
+Settings are `QBT_AGENT_*` environment variables
+([`src/qbt_agent/settings.py`](src/qbt_agent/settings.py)). The eval
+writes each finished case as it goes; if a run dies, the same command
+with `--resume` runs only the rest.
+
+**Why the instruct build.** The plain `qwen3:4b` tag is the thinking-only
+2507 build. It ignores `think: false` and writes its reasoning into the
+reply: in the first live run it spent all 512 output tokens reasoning
+and never called a tool (212.7 s, cut off). The `instruct-2507` build
+doesn't think, so its tokens go to the tool call. It fits, with an 8,192
+token context, in the 7.6 GB of RAM this was built on.
+
+### Latency
+
+Five fixed questions, two runs each, on the CPU
+([`results/agent/latency.json`](results/agent/latency.json)). Both sides
+are warm: the model was loaded and the system prompt and tool schemas
+cached before the first question, so the gain isn't the model already
+being in memory. The changes: tool schemas trimmed from 764 to 498
+tokens, the `list_strategies` result from 495 to 273, and Ollama told
+to keep the model loaded for 30 minutes.
+
+| Question | Before, p50 (min-max) | After, p50 (min-max) |
+|---|---|---|
+| All 10 runs | 82.1 s (31.9-160.7) | **49.9 s** (19.8-131.8) |
+| lookup | 35.1 s | 32.8 s |
+| single backtest | 82.1 s | 49.6 s |
+| compare two | 140.3 s | 108.6 s |
+| predict | 40.2 s | 41.2 s |
+| multi-step | 132.3 s | 118.5 s |
+| Per model call: reading the prompt | 18.4 s | 12.7 s |
+| Per model call: generating | 10.1 s | 10.5 s |
+
+The gain is in reading the prompt; generation, about 3 tokens/s, is now
+the larger fixed cost. Part of the single-backtest gain is that the
+model stopped calling `list_strategies` first. **Cold**, reported apart:
+with the model unloaded before every run (Ollama's default unloads it
+after 5 idle minutes), a question took 190.6 s at p50 (106.5-314.9),
+of which loading took 33.6 s and reading the first prompt 66.7 s. A
+4,096-token context was no faster than 8,192 (56.0 s against 54.7 s),
+so 8,192 stays.
+
+### Evals
+
+30 cases in [`evals/agent/cases.jsonl`](evals/agent/cases.jsonl): lookups
+(5), single backtests (6), comparisons (6), forecasts (3), multi-step
+questions (5), and questions that can't be answered (5: an unknown
+strategy, ticker or model version, no data, an end before the start).
+No LLM judge. Each case's reference numbers are computed at run time by
+calling the tools directly, without the model, and the graders are
+deterministic: a case passes only if the answer names what it must,
+quotes each reference number within tolerance, names the right winner
+first, or, when it can't be answered, says so. A *hallucinated number*
+is one in the answer that is in no tool result and not in the question.
+
+One run per case at temperature 0, before and after one fix round
+(predict labelling, agent-side ranking, parameter names, the grounding
+guard, numeric strings; what each changed is in
+[`evals/agent/CHANGELOG.md`](evals/agent/CHANGELOG.md)):
+
+| | qwen3 4B instruct, before | after | llama3.2 3B instruct, before | after |
+|---|---|---|---|---|
+| Task success | 23/30 (77%) | **26/30 (87%)** | 1/30 (3%) | **10/30 (33%)** |
+| Tool precision / recall | 100% / 81% | 100% / 85% | 95% / 96% | 97% / 100% |
+| Argument accuracy | 89% | 93% | 50% | 57% |
+| Answers with a hallucinated number | 3% | 0% | 54% | 4% |
+| Latency p50 | 44.3 s | 47.5 s | 19.0 s | 33.5 s |
+| Grounding guard triggered | - | 1 run | - | 9 runs |
+
+Results: qwen3
+[before](results/agent/evals/qwen3_4b-instruct-2507-q4_K_M-2026-12-16.md),
+[after](results/agent/evals/qwen3_4b-instruct-2507-q4_K_M-2026-12-16-fix1.md);
+llama3.2
+[before](results/agent/evals/llama3.2_3b-instruct-q4_K_M-2026-12-16.md),
+[after](results/agent/evals/llama3.2_3b-instruct-q4_K_M-2026-12-16-fix1.md).
+Each `.md` has a `.json` beside it with every answer, tool call and grade.
+
+**Known failure modes**, from the "after" runs:
+
+- **Forecasts: 1 of 3.** Asked for the *latest* model's forecast, qwen3
+  calls `list_models` and describes the model instead of calling
+  `predict`, even though both tools now say which one forecasts. It
+  calls `predict` only when the question names a model version or also
+  asks for a backtest.
+- **Declining without looking.** Two cases that passed before now fail:
+  qwen3 said it had no information (about model version 1's baseline;
+  about a strategy's trade count) without calling the tool that has it.
+  An answer with no numbers in it passes the grounding guard. Not yet
+  diagnosed.
+- **llama3.2 is not usable** here. It sends `params` as a string holding
+  a Python dict, sets parameters nobody asked for, reads "since 2015" as
+  ending on 2024-12-31 though `end` is exclusive, and writes tool calls
+  as text: the guard's retry recovered none of its 8.
+- **The fix round cost time.** The ranking and the longer parameter
+  description lengthen prompts (mean 2,569 → 3,898 tokens for qwen3), and
+  p50 latency rose from 44.3 s to 47.5 s.
+- One run per case: a difference of a case or two is within what a
+  rerun could change.
+
 ## What property-based testing found
 
 Two numeric bugs in the metrics code surfaced through the Hypothesis property
@@ -1212,14 +1368,14 @@ Run the CLI:
 python main.py --ticker SPY --strategy momentum --rolling
 ```
 
-Run the tests (773 tests, 94% line coverage; [`results/tests.json`](results/tests.json)). The service's tests need
+Run the tests (972 tests, 95% line coverage; [`results/tests.json`](results/tests.json)). The service's tests need
 Postgres, which Compose provides:
 
 ```bash
 pip install -e ".[dev,api,ui,ml]"   # ml: LightGBM, for the C2 monthly models
 docker compose up -d db
 export DATABASE_URL=postgresql+psycopg://qbt:qbt@localhost:5432/qbt
-pytest --cov=src/qbt --cov=src/qbt_service
+pytest --cov=src/qbt --cov=src/qbt_service --cov=src/qbt_agent
 ```
 
 Without `DATABASE_URL`, the database tests are skipped.
